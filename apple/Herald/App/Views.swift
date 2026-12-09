@@ -970,7 +970,9 @@ struct ItemDetailView: View {
     private func answered(_ ok: Bool) -> Bool {
         if ok {
             text = ""
+            #if os(macOS)
             model.drafts[itemId]?.answer = ""
+            #endif
         }
         return ok
     }
