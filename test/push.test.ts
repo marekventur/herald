@@ -214,6 +214,16 @@ describe("push dispatch", () => {
     assert.equal(last[1].sound, "default");
   });
 
+  test("sounds follow the capped priority: a high item from an agent capped at normal plays the normal sound", async () => {
+    const { agent, device } = await h.setup({ agent: "capped" });
+    await h.req("PATCH", "/v1/settings", device.token, { sound: "chime", urgent_sound: "alert" });
+    await h.req("PATCH", "/v1/settings/agents/capped", device.token, { max_priority: "normal" });
+    await h.post(agent, "x", { title: "x", priority: "high" });
+    await h.herald.flush();
+    const aps = h.push.sent.at(-1)!.payload.aps as any;
+    assert.equal(aps.sound, "chime.caf");
+  });
+
   test("snooze ends with a push; expiry closes the item and tells the agent", async () => {
     const { agent, device } = await h.setup();
     await h.post(agent, "s", { title: "later", kind: "todo" });

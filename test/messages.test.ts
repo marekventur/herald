@@ -17,6 +17,25 @@ async function agentSays(agent: Agent, key: string, text: string, messageId = mi
   return h.req("POST", `/v1/items/${kid}/messages`, agent.token, { message_id: messageId, envelope });
 }
 
+describe("reply sounds", () => {
+  test("a reply under a high item plays the urgent sound; under a normal item, the normal one", async () => {
+    const { agent, device } = await h.setup();
+    await h.req("PATCH", "/v1/settings", device.token, { sound: "none", urgent_sound: "alert" });
+    await h.post(agent, "hi", { title: "urgent", priority: "high" });
+    await h.post(agent, "lo", { title: "normal", priority: "normal" });
+    await h.herald.flush();
+    const before = h.push.sent.length;
+    assert.equal((await agentSays(agent, "hi", "update")).status, 200);
+    await h.herald.flush();
+    assert.equal((await agentSays(agent, "lo", "update")).status, 200);
+    await h.herald.flush();
+    const replies = h.push.sent.slice(before).map((p) => p.payload.aps as any);
+    assert.equal(replies.length, 2);
+    assert.equal(replies[0].sound, "alert.caf");
+    assert.equal(replies[1].sound, undefined);
+  });
+});
+
 /** What the app does when Marek writes under an item. */
 async function phoneSays(phone: Phone, agent: string, key: string, text: string, messageId = mid()) {
   const { raw } = await h.phoneItem(phone, agent, key);

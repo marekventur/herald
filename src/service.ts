@@ -1605,7 +1605,8 @@ export class Herald {
         if (l.push.reason === "message") {
           batches.push({
             pushes: [l.push],
-            payload: messagePayload({ id: it.id, key_id: it.key_id, agent: it.agent_name }, badge, l.push.message_row_id ?? null, sounds),
+            // The push's own priority: the item's, capped as when it was queued.
+            payload: messagePayload({ id: it.id, key_id: it.key_id, agent: it.agent_name, priority: l.push.priority ?? it.priority }, badge, l.push.message_row_id ?? null, sounds),
             collapseId: `message-${it.id}`,
           });
           continue;
@@ -1613,7 +1614,8 @@ export class Herald {
         batches.push({
           pushes: [l.push],
           payload: itemPayload(
-            { id: it.id, key_id: it.key_id, agent: it.agent_name, priority: it.priority, revision: it.revision, preview: it.preview },
+            // The push's own priority, so the human's and the admin's caps also cap sound and interruption level.
+            { id: it.id, key_id: it.key_id, agent: it.agent_name, priority: l.push.priority ?? it.priority, revision: it.revision, preview: it.preview },
             badge,
             sounds
           ),

@@ -30,8 +30,9 @@ export const SOUNDS = ["default", "none", "chime", "ping", "bell", "pulse", "ale
 export type Sound = (typeof SOUNDS)[number];
 
 /**
- * The account's choices: `normal` for normal items, replies and summaries; `urgent` for high and critical
- * items, and for a summary that holds one (so a silenced Normal can't swallow an urgent item).
+ * The account's choices: `urgent` for anything pushed at high or critical (an item, a reply under such an
+ * item, or a summary that holds one, so a silenced Normal can't swallow an urgent item); `normal` for the
+ * rest. "Pushed at" is the effective priority, after the human's and the admin's caps.
  */
 export interface SoundChoice {
   normal: Sound;
@@ -90,7 +91,7 @@ export const MESSAGE_CATEGORY = "herald.message";
  * the item and shows the newest agent message, decrypted.
  */
 export function messagePayload(
-  item: { id: number; key_id: string; agent: string },
+  item: { id: number; key_id: string; agent: string; priority?: Priority },
   badge: number,
   messageRowId: number | null = null,
   sounds: SoundChoice = DEFAULT_SOUNDS
@@ -99,7 +100,7 @@ export function messagePayload(
     aps: {
       alert: { title: item.agent, body: "New message" },
       badge,
-      sound: apsSound(sounds.normal),
+      sound: apsSound(item.priority === "high" || item.priority === "critical" ? sounds.urgent : sounds.normal),
       "mutable-content": 1,
       category: MESSAGE_CATEGORY,
       "thread-id": `agent.${item.agent}`,
