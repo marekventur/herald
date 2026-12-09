@@ -29,7 +29,10 @@ export interface PushableItem {
 export const SOUNDS = ["default", "none", "chime", "ping", "bell", "pulse", "alert"] as const;
 export type Sound = (typeof SOUNDS)[number];
 
-/** The account's choices: `normal` for normal items, replies and summaries; `urgent` for high and critical. */
+/**
+ * The account's choices: `normal` for normal items, replies and summaries; `urgent` for high and critical
+ * items, and for a summary that holds one (so a silenced Normal can't swallow an urgent item).
+ */
 export interface SoundChoice {
   normal: Sound;
   urgent: Sound;
@@ -129,7 +132,7 @@ export const SUMMARY_MAX_ITEMS = 20;
 export function summaryPayload(
   items: SummaryItem[],
   badge: number,
-  opts: { quiet: boolean },
+  opts: { quiet: boolean; urgent?: boolean },
   sounds: SoundChoice = DEFAULT_SOUNDS
 ): ApnsPayload {
   const agents = [...new Set(items.map((i) => i.agent))];
@@ -141,7 +144,7 @@ export function summaryPayload(
         body: opts.quiet ? `${n} items arrived during quiet hours` : `${n} new items`,
       },
       badge,
-      sound: apsSound(sounds.normal),
+      sound: apsSound(opts.urgent ? sounds.urgent : sounds.normal),
       "mutable-content": 1,
       category: "herald.open",
       "thread-id": agents.length === 1 ? `agent.${agents[0]}` : "herald.summary",
