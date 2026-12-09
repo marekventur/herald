@@ -253,6 +253,7 @@ final class AppModel: ObservableObject {
             self.me = me
             #if os(macOS)
             drafts = [:] // typed under the previous account's items
+            selection = nil
             #endif
             await requestNotifications()
             await refresh()
@@ -486,6 +487,7 @@ final class AppModel: ObservableObject {
         items = []
         #if os(macOS)
         drafts = [:]
+        selection = nil
         #endif
         error = nil
         RemotePush.unregister()

@@ -476,6 +476,11 @@ struct MacInboxView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .onChange(of: model.macList) { _, list in
+                if let s = model.selection, !model.items(in: list).contains(where: { $0.id == s }) {
+                    model.selection = nil
+                }
+            }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
         }
@@ -682,6 +687,8 @@ struct ItemDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var message = ""
+    /// The device (so the account) this view's draft belongs to; see onDisappear.
+    @State private var draftDevice: UUID?
     @State private var sending = false
     @State private var busy = false
 
@@ -729,10 +736,13 @@ struct ItemDetailView: View {
             #if os(macOS)
             // Selecting another item replaces this view: keep what was typed, in memory, for when it's back.
             .onAppear {
+                draftDevice = model.link?.deviceId
                 text = model.drafts[itemId]?.answer ?? ""
                 message = model.drafts[itemId]?.message ?? ""
             }
             .onDisappear {
+                // Not after a reset or a new pairing: the draft was typed under the previous account.
+                guard draftDevice != nil, model.link?.deviceId == draftDevice else { return }
                 if text.isEmpty && message.isEmpty {
                     model.drafts[itemId] = nil
                 } else {
@@ -842,7 +852,7 @@ struct ItemDetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(options, id: \.id) { option in
                 OptionButton(label: option.label, recommended: option.recommended == true) {
-                    close { await answered(model.answer(item, optionId: option.id)) }
+                    close { await answering { await model.answer(item, optionId: option.id) } }
                 }
             }
             if content.allowText {
@@ -852,7 +862,7 @@ struct ItemDetailView: View {
                         .textFieldStyle(.roundedBorder)
                     Button {
                         let reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        close { await answered(model.answer(item, text: reply)) }
+                        close { await answering { await model.answer(item, text: reply) } }
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.title2)
@@ -967,13 +977,16 @@ struct ItemDetailView: View {
     /// (a dismiss there would close the window).
     /// A sent answer is gone from the field (and so from the Mac's draft): Undo or a re-opened question
     /// mustn't come back pre-filled with it, one click from sending it twice.
-    private func answered(_ ok: Bool) -> Bool {
-        if ok {
-            text = ""
-            #if os(macOS)
-            model.drafts[itemId]?.answer = ""
-            #endif
-        }
+    private func answering(_ send: () async -> Bool) async -> Bool {
+        // Cleared before sending: on the Mac a successful answer moves the selection, which replaces
+        // this view (and saves its draft) before `send` returns. Put back if the answer fails.
+        let typed = text
+        text = ""
+        #if os(macOS)
+        model.drafts[itemId]?.answer = ""
+        #endif
+        let ok = await send()
+        if !ok, text.isEmpty { text = typed }
         return ok
     }
 
