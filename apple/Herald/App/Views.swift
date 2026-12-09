@@ -919,7 +919,7 @@ private struct SoundsSection: View {
     @State private var settings: SoundSettings?
     @State private var failed = false
     @State private var player: AVAudioPlayer?
-    /// The save in flight per field ("sound", "urgent_sound"): a newer pick cancels it, so the latest wins.
+    /// The newest save per field ("sound", "urgent_sound"), until it settles: load() leaves that field alone.
     @State private var saving: [String: Task<Void, Never>] = [:]
     /// Counts picks per field, so an older save's result (or failure) never overwrites a newer pick.
     @State private var generation: [String: Int] = [:]
@@ -965,17 +965,17 @@ private struct SoundsSection: View {
         field == "sound" ? s.sound : s.urgentSound
     }
 
-    /// Shows the pick at once, then saves it. Only the newest pick per field may change what's
-    /// shown afterwards: an older save that finishes (or fails) late is ignored. If the newest save
-    /// fails, the field shows what the server actually has: a cancelled earlier save may still
-    /// have landed, so no cached value can be trusted.
+    /// Shows the pick at once, then saves it. Earlier saves still run (cancelling a request doesn't
+    /// undo it on the server), but only the newest pick per field may change what's shown. If the
+    /// newest save fails, the field shows what the server actually has; if that can't be fetched
+    /// either, it goes back to what was shown before the pick, so it never shows an unsaved sound.
     private func pick(_ value: String, field: String) {
         guard let client = model.client, var shown = settings else { return }
+        let before = get(field, shown)
         set(field, value, in: &shown)
         settings = shown
         let n = (generation[field] ?? 0) + 1
         generation[field] = n
-        saving[field]?.cancel()
         saving[field] = Task {
             do {
                 let saved = try await field == "sound"
@@ -985,26 +985,33 @@ private struct SoundsSection: View {
                 set(field, get(field, saved), in: &now)
                 settings = now
             } catch {
-                guard generation[field] == n, !Task.isCancelled else { return }
+                guard generation[field] == n else { return }
                 saving[field] = nil
                 model.error = "Couldn't save the sound: \(error.localizedDescription)"
-                await load()
+                if await !load(), generation[field] == n, var now = settings {
+                    set(field, before, in: &now)
+                    settings = now
+                }
             }
         }
     }
 
-    private func load() async {
-        guard let client = model.client else { return }
+    /// Fetches the settings; false if that failed.
+    @discardableResult
+    private func load() async -> Bool {
+        guard let client = model.client else { return false }
         do {
             let server = try await client.soundSettings()
-            guard var now = settings else { settings = server; return }
+            guard var now = settings else { settings = server; return true }
             // A field whose save is still in flight keeps the pick on screen; its save will settle it.
             for field in ["sound", "urgent_sound"] where saving[field] == nil {
                 set(field, get(field, server), in: &now)
             }
             settings = now
+            return true
         } catch {
             if settings == nil { failed = true }
+            return false
         }
     }
 
