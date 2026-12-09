@@ -59,11 +59,84 @@ final class AppModel: ObservableObject {
     /// is already on top.
     func open(itemId: Int) {
         guard items.contains(where: { $0.id == itemId }) else { return }
-        if path.last != .item(itemId) { path.append(.item(itemId)) }
         #if os(macOS)
+        show(itemId: itemId)
         showMainWindow?()
+        #else
+        if path.last != .item(itemId) { path.append(.item(itemId)) }
         #endif
     }
+
+    /// Closed items, newest first: the History list.
+    var historyItems: [DecryptedItem] {
+        // ISO-8601 timestamps from the server sort correctly as strings.
+        closedItems.sorted { ($0.server.closedAt ?? $0.server.updatedAt) > ($1.server.closedAt ?? $1.server.updatedAt) }
+    }
+
+    #if os(macOS)
+    /// The Mac's list column shows one of these, with the selected item beside it.
+    enum MacList: String, CaseIterable, Identifiable {
+        case inbox, later, history
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .inbox: return "Inbox"
+            case .later: return "Later"
+            case .history: return "History"
+            }
+        }
+    }
+
+    @Published var macList: MacList = .inbox
+    /// The item in the Mac's detail column. A notification, a link or the menu bar sets it.
+    @Published var selection: Int?
+    @Published var showSettings = false
+
+    /// What was typed under an item, kept in memory while another item is selected.
+    struct Draft { var answer: String; var message: String }
+    var drafts: [Int: Draft] = [:]
+
+    /// The items in a list, in the order it shows them.
+    func items(in list: MacList) -> [DecryptedItem] {
+        switch list {
+        case .inbox: return replyItems + InboxSection.make(openItems).flatMap(\.items) + oldKeyItems
+        case .later: return laterItems
+        case .history: return historyItems
+        }
+    }
+
+    /// Select an item, and show the list it's in. An item not fetched yet is selected anyway:
+    /// the detail shows a spinner until it arrives.
+    func show(itemId: Int) {
+        selection = itemId
+        if !items(in: macList).contains(where: { $0.id == itemId }),
+           let list = MacList.allCases.first(where: { items(in: $0).contains { $0.id == itemId } }) {
+            macList = list
+        }
+    }
+
+    /// The item to select once `itemId` leaves the list: the next one, else the one before, else none.
+    private func neighbour(of itemId: Int) -> Int? {
+        let list = items(in: macList)
+        guard let i = list.firstIndex(where: { $0.id == itemId }) else { return nil }
+        if i + 1 < list.count { return list[i + 1].id }
+        return i > 0 ? list[i - 1].id : nil
+    }
+
+    /// Run an action on an item; if it was selected and the action went through, select its neighbour.
+    private func movingSelection(from item: DecryptedItem, _ work: () async -> Bool) async -> Bool {
+        let next = selection == item.id ? neighbour(of: item.id) : nil
+        let ok = await work()
+        if ok, selection == item.id {
+            selection = next
+        }
+        return ok
+    }
+    #else
+    private func movingSelection(from item: DecryptedItem, _ work: () async -> Bool) async -> Bool {
+        await work()
+    }
+    #endif
 
     private static let repliesKey = "replies"
     private static func loadReplies() -> ReplyTracker {
@@ -209,6 +282,10 @@ final class AppModel: ObservableObject {
     /// Returns whether it reached the server (`error` is set when it didn't).
     @discardableResult
     func answer(_ item: DecryptedItem, optionId: String? = nil, text: String? = nil) async -> Bool {
+        await movingSelection(from: item) { await self.sendAnswer(item, optionId: optionId, text: text) }
+    }
+
+    private func sendAnswer(_ item: DecryptedItem, optionId: String?, text: String?) async -> Bool {
         guard let client, let content = item.content else { return false }
         do {
             try await client.answer(itemId: item.server.id, agent: item.server.agent, keyId: item.server.keyId,
@@ -238,6 +315,10 @@ final class AppModel: ObservableObject {
     /// Returns whether it reached the server (`error` is set when it didn't).
     @discardableResult
     func act(_ action: HeraldClient.Action, _ item: DecryptedItem) async -> Bool {
+        await movingSelection(from: item) { await self.sendAct(action, item) }
+    }
+
+    private func sendAct(_ action: HeraldClient.Action, _ item: DecryptedItem) async -> Bool {
         guard let client else { return false }
         let undo = applyLocally(item) { $0.state = action == .done ? .done : .dismissed }
         do {
@@ -263,6 +344,9 @@ final class AppModel: ObservableObject {
             items[i].server.snoozeUntil = nil
             items[i].server.closedAt = nil
             updateBadge()
+            #if os(macOS)
+            show(itemId: offer.before.id) // what was taken back is what's selected
+            #endif
         }
         do {
             try await client.undo(itemId: offer.before.id)
@@ -320,7 +404,7 @@ final class AppModel: ObservableObject {
     /// A herald:// link, from wherever it came: an item to open, or a setup link to confirm.
     func handle(_ url: URL) {
         if let id = HeraldWidgets.itemId(from: url) {
-            path = [.item(id)]
+            show(itemId: id)
         } else {
             requestPairing(url.absoluteString)
         }
@@ -351,6 +435,10 @@ final class AppModel: ObservableObject {
     /// Returns whether it reached the server (`error` is set when it didn't).
     @discardableResult
     func snooze(_ item: DecryptedItem, for duration: String) async -> Bool {
+        await movingSelection(from: item) { await self.sendSnooze(item, for: duration) }
+    }
+
+    private func sendSnooze(_ item: DecryptedItem, for duration: String) async -> Bool {
         guard let client else { return false }
         let units: [Character: TimeInterval] = ["m": 60, "h": 3600, "d": 86400]
         let seconds = (Double(duration.dropLast()) ?? 0) * (duration.last.flatMap { units[$0] } ?? 0)

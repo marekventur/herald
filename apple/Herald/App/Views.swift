@@ -70,9 +70,21 @@ struct InboxSection: Identifiable {
     }
 }
 
+/// The inbox. The phone navigates in one stack; the Mac shows the list and the selected item side by side.
 struct InboxView: View {
+    var body: some View {
+        #if os(macOS)
+        MacInboxView()
+        #else
+        PhoneInboxView()
+        #endif
+    }
+}
+
+/// The inbox's rows: replies, the open items by group, old-key items and the Later row.
+/// Shared by the phone's stack and the Mac's list column.
+struct InboxRows: View {
     @EnvironmentObject private var model: AppModel
-    @State private var showSettings = false
 
     /// Swipe left: notices dismiss (a full swipe does it), to-dos are marked done.
     /// Questions need an answer, so they have no swipe action.
@@ -94,77 +106,129 @@ struct InboxView: View {
     }
 
     var body: some View {
+        if let error = model.error {
+            ErrorLine(text: error)
+        }
+        if !model.replyItems.isEmpty {
+            // Closed items the agent wrote under since: until they're opened.
+            Section {
+                ForEach(model.replyItems) { item in
+                    ItemLink(id: item.id) { ItemRow(item: item, inHistory: true) }
+                }
+            } header: {
+                Label("New replies", systemImage: "bubble.left.fill")
+            }
+        }
+        ForEach(InboxSection.make(model.openItems)) { section in
+            Section {
+                ForEach(section.items) { item in
+                    InboxRow(item: item)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) { swipeActions(item) }
+                        .selectionTag(item.id)
+                }
+            } header: {
+                if let title = section.title { Text(title) }
+            }
+        }
+        if !model.oldKeyItems.isEmpty {
+            Section {
+                ForEach(model.oldKeyItems) { item in
+                    InboxRow(item: item)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) { swipeActions(item) }
+                        .selectionTag(item.id)
+                }
+                Button("Dismiss all \(model.oldKeyItems.count)") { Task { await model.dismissOldKeyItems() } }
+            } header: {
+                Text("Sealed with your old key")
+            } footer: {
+                Text("These came before the account key was changed, so this phone can't read them. "
+                     + "If they still matter, their agent sends them again as new items.")
+            }
+        }
+        if !model.laterItems.isEmpty {
+            // Its own section, headed like the groups, so it doesn't read as the last group's item.
+            Section {
+                #if os(macOS)
+                Button { model.macList = .later } label: { laterSummary }
+                    .buttonStyle(.plain)
+                #else
+                NavigationLink(value: Route.later) { laterSummary }
+                #endif
+            } header: {
+                Text("Later")
+            }
+        }
+    }
+
+    private var laterSummary: some View {
+        HStack {
+            Label(model.laterItems.count == 1 ? "1 scheduled" : "\(model.laterItems.count) scheduled",
+                  systemImage: "clock")
+                .foregroundStyle(.secondary)
+            Spacer()
+            if let next = model.laterItems.first.flatMap(AppModel.laterDate) {
+                Text("next \(next.formatted(.dateTime.weekday(.abbreviated).hour().minute()))")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// "All clear", or a spinner while the first fetch runs.
+private struct InboxEmptyState: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        if model.openItems.isEmpty && model.laterItems.isEmpty && model.replyItems.isEmpty {
+            if model.loading {
+                ProgressView()
+            } else {
+                ContentUnavailableView("All clear", systemImage: "checkmark.circle",
+                                       description: Text("Nothing is waiting for you."))
+            }
+        }
+    }
+}
+
+/// A row that opens an item: a navigation link on the phone; on the Mac a row the list selects.
+struct ItemLink<RowLabel: View>: View {
+    let id: Int
+    @ViewBuilder let label: () -> RowLabel
+
+    var body: some View {
+        #if os(macOS)
+        label().selectionTag(id)
+        #else
+        NavigationLink(value: Route.item(id)) { label() }
+        #endif
+    }
+}
+
+extension View {
+    /// The Mac's lists select items by id; the phone's push them instead, so it has no tags.
+    @ViewBuilder func selectionTag(_ id: Int) -> some View {
+        #if os(macOS)
+        tag(id)
+        #else
+        self
+        #endif
+    }
+}
+
+#if os(iOS)
+struct PhoneInboxView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var showSettings = false
+
+    var body: some View {
         NavigationStack(path: $model.path) {
             List {
-                if let error = model.error {
-                    ErrorLine(text: error)
-                }
-                if !model.replyItems.isEmpty {
-                    // Closed items the agent wrote under since: until they're opened.
-                    Section {
-                        ForEach(model.replyItems) { item in
-                            NavigationLink(value: Route.item(item.id)) { ItemRow(item: item, inHistory: true) }
-                        }
-                    } header: {
-                        Label("New replies", systemImage: "bubble.left.fill")
-                    }
-                }
-                ForEach(InboxSection.make(model.openItems)) { section in
-                    Section {
-                        ForEach(section.items) { item in
-                            InboxRow(item: item)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) { swipeActions(item) }
-                        }
-                    } header: {
-                        if let title = section.title { Text(title) }
-                    }
-                }
-                if !model.oldKeyItems.isEmpty {
-                    Section {
-                        ForEach(model.oldKeyItems) { item in
-                            InboxRow(item: item)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) { swipeActions(item) }
-                        }
-                        Button("Dismiss all \(model.oldKeyItems.count)") { Task { await model.dismissOldKeyItems() } }
-                    } header: {
-                        Text("Sealed with your old key")
-                    } footer: {
-                        Text("These came before the account key was changed, so this phone can't read them. "
-                             + "If they still matter, their agent sends them again as new items.")
-                    }
-                }
-                if !model.laterItems.isEmpty {
-                    // Its own section, headed like the groups, so it doesn't read as the last group's item.
-                    Section {
-                        NavigationLink(value: Route.later) {
-                            HStack {
-                                Label(model.laterItems.count == 1 ? "1 scheduled" : "\(model.laterItems.count) scheduled",
-                                      systemImage: "clock")
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                if let next = model.laterItems.first.flatMap(AppModel.laterDate) {
-                                    Text("next \(next.formatted(.dateTime.weekday(.abbreviated).hour().minute()))")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    } header: {
-                        Text("Later")
-                    }
-                }
+                InboxRows()
             }
             .listStyle(.plain)
-            .overlay {
-                if model.openItems.isEmpty && model.laterItems.isEmpty && model.replyItems.isEmpty {
-                    if model.loading {
-                        ProgressView()
-                    } else {
-                        ContentUnavailableView("All clear", systemImage: "checkmark.circle",
-                                               description: Text("Nothing is waiting for you."))
-                    }
-                }
-            }
+            .overlay { InboxEmptyState() }
             .navigationTitle("Inbox") // shown only as the back button's label
             .inlineNavigationTitle()
             .navigationDestination(for: Route.self) { route in
@@ -202,6 +266,88 @@ struct InboxView: View {
         .animation(.snappy, value: model.undoOffer?.id)
     }
 }
+#endif
+
+#if os(macOS)
+/// The Mac: the list on the left (Inbox, Later or History, switched above it), the selected item on the right.
+struct MacInboxView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        NavigationSplitView {
+            listColumn
+                .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 480)
+        } detail: {
+            if let id = model.selection {
+                // A fresh view per item, so one item's answer field or busy state never shows on another.
+                ItemDetailView(itemId: id).id(id)
+            } else {
+                ContentUnavailableView("No item selected", systemImage: "tray")
+            }
+        }
+        .navigationTitle(model.macList.title)
+        .navigationSubtitle(staleLine)
+        .sheet(isPresented: $model.showSettings) {
+            SettingsView().frame(minWidth: 440, minHeight: 420)
+        }
+        .task { await model.refresh() }
+    }
+
+    /// The window's subtitle says when the list couldn't be refreshed: "Not updated since 17:26".
+    private var staleLine: String {
+        guard let since = model.staleSince else { return "" }
+        return "Not updated since \(since.formatted(date: .omitted, time: .shortened))"
+    }
+
+    private var listColumn: some View {
+        Group {
+            switch model.macList {
+            case .inbox:
+                List(selection: $model.selection) { InboxRows() }
+                    .listStyle(.plain)
+                    .overlay { InboxEmptyState() }
+            case .later:
+                LaterView()
+            case .history:
+                HistoryView()
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Picker("Show", selection: $model.macList) {
+                ForEach(AppModel.MacList.allCases) { list in
+                    Text(list == .later && !model.laterItems.isEmpty ? "Later (\(model.laterItems.count))" : list.title)
+                        .tag(list)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .overlay(alignment: .bottom) {
+            if let offer = model.undoOffer {
+                UndoToast(offer: offer)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: model.undoOffer?.id)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if model.loading {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button { Task { await model.refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                        .help("Refresh")
+                        .accessibilityLabel("Refresh")
+                }
+                Button { model.showSettings = true } label: { Image(systemName: "gearshape") }
+                    .help("Settings")
+                    .accessibilityLabel("Settings")
+            }
+        }
+    }
+}
+#endif
 
 /// One open item in the inbox. Tapping the row always opens the details. Beside it:
 /// - an item with exactly one web link gets an open-link button;
@@ -220,7 +366,7 @@ struct InboxRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            NavigationLink(value: Route.item(item.id)) { ItemRow(item: item, linkHost: link?.host) }
+            row
                 .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
             if let url = link {
                 Button { openURL(url) } label: {
@@ -240,6 +386,15 @@ struct InboxRow: View {
             }
         }
     }
+
+    @ViewBuilder private var row: some View {
+        #if os(macOS)
+        // The list selects the row (InboxRows tags it); the detail column shows it.
+        ItemRow(item: item, linkHost: link?.host).frame(maxWidth: .infinity, alignment: .leading)
+        #else
+        NavigationLink(value: Route.item(item.id)) { ItemRow(item: item, linkHost: link?.host) }
+        #endif
+    }
 }
 
 /// Open items with a future notify_at: not pushed yet, listed here until their time.
@@ -247,9 +402,9 @@ struct LaterView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        List {
+        SelectableList {
             ForEach(model.laterItems) { item in
-                NavigationLink(value: Route.item(item.id)) { ItemRow(item: item, later: true) }
+                ItemLink(id: item.id) { ItemRow(item: item, later: true) }
             }
         }
         .listStyle(.plain)
@@ -269,15 +424,11 @@ struct LaterView: View {
 struct HistoryView: View {
     @EnvironmentObject private var model: AppModel
 
-    private var items: [DecryptedItem] {
-        // ISO-8601 timestamps from the server sort correctly as strings.
-        model.closedItems.sorted { ($0.server.closedAt ?? $0.server.updatedAt) > ($1.server.closedAt ?? $1.server.updatedAt) }
-    }
-
     var body: some View {
-        List {
+        let items = model.historyItems
+        SelectableList {
             ForEach(items) { item in
-                NavigationLink(value: Route.item(item.id)) { ItemRow(item: item, inHistory: true) }
+                ItemLink(id: item.id) { ItemRow(item: item, inHistory: true) }
             }
         }
         .listStyle(.plain)
@@ -290,6 +441,20 @@ struct HistoryView: View {
         .navigationTitle("History")
         .inlineNavigationTitle()
         .refreshable { await model.refresh() }
+    }
+}
+
+/// A list of items: on the Mac it selects into the detail column; on the phone its rows push.
+struct SelectableList<Content: View>: View {
+    @EnvironmentObject private var model: AppModel
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        #if os(macOS)
+        List(selection: $model.selection) { content() }
+        #else
+        List { content() }
+        #endif
     }
 }
 
@@ -404,6 +569,20 @@ struct ItemDetailView: View {
             .onChange(of: item.messages.count) { if scenePhase == .active { model.markRepliesSeen(itemId) } }
             .onChange(of: scenePhase) { _, phase in if phase == .active { model.markRepliesSeen(itemId) } }
             .safeAreaInset(edge: .bottom) { bottomPanel(item) }
+            #if os(macOS)
+            // Selecting another item replaces this view: keep what was typed, in memory, for when it's back.
+            .onAppear {
+                text = model.drafts[itemId]?.answer ?? ""
+                message = model.drafts[itemId]?.message ?? ""
+            }
+            .onDisappear {
+                if text.isEmpty && message.isEmpty {
+                    model.drafts[itemId] = nil
+                } else {
+                    model.drafts[itemId] = AppModel.Draft(answer: text, message: message)
+                }
+            }
+            #endif
             .environment(\.openURL, SafeLink.action)
             .inlineNavigationTitle()
             .toolbar {
@@ -627,12 +806,16 @@ struct ItemDetailView: View {
 
     /// Answer, done, dismiss or snooze: once the server has it, go back to the list.
     /// On failure stay here, where the error shows.
+    /// On the Mac the list stays beside this, and the model moves the selection on instead
+    /// (a dismiss there would close the window).
     private func close(_ work: @escaping () async -> Bool) {
         busy = true
         Task {
             let ok = await work()
             busy = false
+            #if os(iOS)
             if ok { dismiss() }
+            #endif
         }
     }
 
