@@ -29,12 +29,19 @@ final class AppModel: ObservableObject {
     }
 
     var client: HeraldClient? { link.map { HeraldClient($0) } }
+    /// Mac: an item read while selected under "New replies", kept there until the selection moves on.
+    private var heldReply: Int?
+    /// Held only while it would still qualify for "New replies" apart from being read: closed and not
+    /// deleted. Reopened, it belongs in the inbox (once); deleted, it goes.
+    private func isHeldReply(_ item: ServerItem) -> Bool {
+        item.id == heldReply && !item.state.isOpen && item.state != .deleted && !item.contentDeleted
+    }
 
     /// Open and due now: the inbox.
     var openItems: [DecryptedItem] { items.filter { $0.server.state.isOpen && !$0.isOldKey && !Self.isLater($0) } }
     /// Closed items with an agent reply not yet opened here: back at the top of the inbox until they are.
     var replyItems: [DecryptedItem] {
-        items.filter { !$0.isOldKey && replies.hasUnread($0.server) }
+        items.filter { !$0.isOldKey && (replies.hasUnread($0.server) || isHeldReply($0.server)) }
             .sorted { (ReplyTracker.latestAgentMessage($0.server) ?? 0) > (ReplyTracker.latestAgentMessage($1.server) ?? 0) }
     }
 
@@ -44,6 +51,10 @@ final class AppModel: ObservableObject {
     func markRepliesSeen(_ itemId: Int) {
         acknowledgeIfCritical(itemId)
         guard let item = items.first(where: { $0.id == itemId }), replies.hasUnread(item.server) else { return }
+        #if os(macOS)
+        // Read now, but it stays under "New replies" while it's selected, so the list keeps its highlight.
+        if selection == itemId { heldReply = itemId }
+        #endif
         replies.markSeen(item.server)
         saveReplies()
     }
@@ -108,7 +119,15 @@ final class AppModel: ObservableObject {
 
     @Published var macList: MacList = .inbox
     /// The item in the Mac's detail column. A notification, a link or the menu bar sets it.
-    @Published var selection: Int?
+    @Published var selection: Int? {
+        didSet {
+            if selection != heldReply { heldReply = nil }
+            if selection != autoSelected { autoSelected = nil }
+        }
+    }
+    /// The item an action selected by itself (the neighbour). Undo may still replace it: the user
+    /// hasn't chosen anything yet.
+    private var autoSelected: Int?
     @Published var showSettings = false
 
     /// What was typed under an item, kept in memory while another item is selected.
@@ -134,20 +153,24 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// The item to select once `itemId` leaves the list: the next one, else the one before, else none.
-    private func neighbour(of itemId: Int) -> Int? {
-        let list = items(in: macList)
-        guard let i = list.firstIndex(where: { $0.id == itemId }) else { return nil }
-        if i + 1 < list.count { return list[i + 1].id }
-        return i > 0 ? list[i - 1].id : nil
+    /// The item to select once `itemId` has left the list: the first after it in the list as it was
+    /// (`before`) that is still in the list now, else the nearest before it, else none. Chosen after
+    /// the action, so a refresh meanwhile can't hand the selection to an item that has gone.
+    private func neighbour(of itemId: Int, in before: [Int]) -> Int? {
+        guard let i = before.firstIndex(of: itemId) else { return nil }
+        let now = Set(items(in: macList).map(\.id))
+        let after = before[(i + 1)...].first { now.contains($0) }
+        return after ?? before[..<i].reversed().first { now.contains($0) }
     }
 
     /// Run an action on an item; if it was selected and the action went through, select its neighbour.
     private func movingSelection(from item: DecryptedItem, _ work: () async -> Bool) async -> Bool {
-        let next = selection == item.id ? neighbour(of: item.id) : nil
+        let before = items(in: macList).map(\.id)
         let ok = await work()
         if ok, selection == item.id {
+            let next = neighbour(of: item.id, in: before)
             selection = next
+            autoSelected = next
         }
         return ok
     }
@@ -368,7 +391,11 @@ final class AppModel: ObservableObject {
             items[i].server.closedAt = nil
             updateBadge()
             #if os(macOS)
-            show(itemId: offer.before.id) // what was taken back is what's selected
+            // What was taken back is selected, unless the user has chosen another item since: an item
+            // the action moved to by itself doesn't count.
+            if selection == nil || selection == offer.before.id || selection == autoSelected {
+                show(itemId: offer.before.id)
+            }
             #endif
         }
         do {
