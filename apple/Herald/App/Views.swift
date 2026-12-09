@@ -842,7 +842,7 @@ struct ItemDetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(options, id: \.id) { option in
                 OptionButton(label: option.label, recommended: option.recommended == true) {
-                    close { await model.answer(item, optionId: option.id) }
+                    close { await answered(model.answer(item, optionId: option.id)) }
                 }
             }
             if content.allowText {
@@ -852,7 +852,7 @@ struct ItemDetailView: View {
                         .textFieldStyle(.roundedBorder)
                     Button {
                         let reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        close { await model.answer(item, text: reply) }
+                        close { await answered(model.answer(item, text: reply)) }
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.title2)
@@ -965,6 +965,16 @@ struct ItemDetailView: View {
     /// On failure stay here, where the error shows.
     /// On the Mac the list stays beside this, and the model moves the selection on instead
     /// (a dismiss there would close the window).
+    /// A sent answer is gone from the field (and so from the Mac's draft): Undo or a re-opened question
+    /// mustn't come back pre-filled with it, one click from sending it twice.
+    private func answered(_ ok: Bool) -> Bool {
+        if ok {
+            text = ""
+            model.drafts[itemId]?.answer = ""
+        }
+        return ok
+    }
+
     private func close(_ work: @escaping () async -> Bool) {
         busy = true
         Task {

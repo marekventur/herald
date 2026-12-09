@@ -251,6 +251,7 @@ final class AppModel: ObservableObject {
             try SetupStore.save(text)
             self.link = link
             self.me = me
+            drafts = [:] // typed under the previous account's items
             await requestNotifications()
             await refresh()
         } catch {
@@ -481,6 +482,7 @@ final class AppModel: ObservableObject {
         link = nil
         me = nil
         items = []
+        drafts = [:]
         error = nil
         RemotePush.unregister()
     }
