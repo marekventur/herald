@@ -773,7 +773,8 @@ export class Herald {
       const pending = this.cancelPending(row.id);
       if (closed) this.enqueue(row, agent, "reopen");
       else if (input.realert && state === "open") this.enqueue(row, agent, "realert");
-      else if (pending > 0 && state === "open") this.enqueue(row, agent, "new");
+      // Re-queued, not a new alert: a critical alert keeps its hour, and one the human has seen stays seen.
+      else if (pending > 0 && state === "open") this.enqueue(row, agent, "new", null, { keepRepeat: true });
 
       return { status: 200, result: (closed ? "reopened" : "updated") as "reopened" | "updated", row };
     })();
@@ -1215,7 +1216,6 @@ export class Herald {
     return this.itemJson(row);
   }
 
-  /** done / dismiss / snooze from a device. Idempotent when repeated. */
   /**
    * The human has seen the item (opened it, or tapped its notification): a critical item stops
    * re-alerting. Changes nothing else; idempotent.
@@ -1230,6 +1230,7 @@ export class Herald {
     this.db.prepare(`UPDATE items SET repeat_from = NULL WHERE id = ? AND repeat_from IS NOT NULL`).run(itemId);
   }
 
+  /** done / dismiss / snooze from a device. Idempotent when repeated. */
   act(device: DeviceRow, id: number, action: "done" | "dismiss" | "snooze", input: Record<string, unknown>) {
     const now = this.now();
     const row = this.db.transaction(() => {
@@ -1395,7 +1396,13 @@ export class Herald {
   }
 
   /** Queue one push per active device. `low` (or an agent capped at low) means list only: no push. */
-  private enqueue(item: ItemRow, agent: AgentRow, reason: string, messageRowId: number | null = null) {
+  private enqueue(
+    item: ItemRow,
+    agent: AgentRow,
+    reason: string,
+    messageRowId: number | null = null,
+    opts: { keepRepeat?: boolean } = {}
+  ) {
     const isMessage = reason === "message";
     const base: Priority = isMessage && item.priority === "low" ? "normal" : item.priority;
     const priority = this.effectivePriority({ priority: base }, agent);
@@ -1403,7 +1410,7 @@ export class Herald {
     const wanted = Math.max(now, item.notify_at ?? 0);
     // An alert at critical repeats until acknowledged (see tick); any other alert ends a repeat.
     // Replies don't start one: they alert once.
-    if (!isMessage) {
+    if (!isMessage && !opts.keepRepeat) {
       this.db.prepare(`UPDATE items SET repeat_from = ? WHERE id = ?`).run(priority === "critical" ? wanted : null, item.id);
     }
     if (priority === "low") return;

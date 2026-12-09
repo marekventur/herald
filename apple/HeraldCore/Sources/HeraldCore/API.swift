@@ -351,14 +351,14 @@ public struct HeraldClient: Sendable {
         return r.item
     }
 
-    /// Takes back a done, dismiss or snooze from the last 10 minutes; the item is open again.
-    @discardableResult
     /// The human has seen the item: a critical item stops re-alerting. Changes nothing else.
     public func markSeen(itemId: Int) async throws {
         struct R: Decodable { let ok: Bool }
         let _: R = try await call("POST", "/v1/inbox/\(itemId)/seen", body: [String: String]())
     }
 
+    /// Takes back a done, dismiss or snooze from the last 10 minutes; the item is open again.
+    @discardableResult
     public func undo(itemId: Int) async throws -> ServerItem {
         struct R: Decodable { let item: ServerItem }
         let r: R = try await call("POST", "/v1/inbox/\(itemId)/undo", body: [String: String]())
