@@ -113,7 +113,7 @@ struct InboxRows: View {
             // Closed items the agent wrote under since: until they're opened.
             Section {
                 ForEach(model.replyItems) { item in
-                    ItemLink(id: item.id) { ItemRow(item: item, inHistory: true) }
+                    ItemRowLink(id: item.id) { ItemRow(item: item, inHistory: true) }
                 }
             } header: {
                 Label("New replies", systemImage: "bubble.left.fill")
@@ -193,7 +193,7 @@ private struct InboxEmptyState: View {
 }
 
 /// A row that opens an item: a navigation link on the phone; on the Mac a row the list selects.
-struct ItemLink<RowLabel: View>: View {
+struct ItemRowLink<RowLabel: View>: View {
     let id: Int
     @ViewBuilder let label: () -> RowLabel
 
@@ -404,7 +404,7 @@ struct LaterView: View {
     var body: some View {
         SelectableList {
             ForEach(model.laterItems) { item in
-                ItemLink(id: item.id) { ItemRow(item: item, later: true) }
+                ItemRowLink(id: item.id) { ItemRow(item: item, later: true) }
             }
         }
         .listStyle(.plain)
@@ -428,7 +428,7 @@ struct HistoryView: View {
         let items = model.historyItems
         SelectableList {
             ForEach(items) { item in
-                ItemLink(id: item.id) { ItemRow(item: item, inHistory: true) }
+                ItemRowLink(id: item.id) { ItemRow(item: item, inHistory: true) }
             }
         }
         .listStyle(.plain)
