@@ -85,8 +85,9 @@ also sealed inside the item and preview envelopes as `mac`. The phone puts the `
 
 **`ask`:** a random 16-byte value (base64url) that the CLI picks for every new asking of a key: a create, a
 `--reopen` (even on an item that is still open, so pass it only to ask again), or the first post after
-`herald delete` or from a machine with no record of the key. It is saved before the request and reused until one
-succeeds. It is sealed in the
+`herald delete` or from a machine with no record of the key. It is saved before the request (`pending_ask`) and
+reused until one succeeds. That includes `--reopen`: while an ask is pending, `--reopen` sends that same ask again
+rather than a new one, because the earlier request may already have reached the server. It is sealed in the
 item and appended to the canonical JSON as `["ask", value]`, so the same question asked again, word for word, has a
 new `content_mac`, and an answer to the earlier asking is stale (security review M5). An unchanged re-post reuses it
 and stays `unchanged`. Items posted before `ask` existed have none, and keep their mac until reopened.
