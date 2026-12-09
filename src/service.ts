@@ -29,7 +29,7 @@ import {
   type State,
 } from "./model.ts";
 import { isValidHHMM, isValidTimeZone, releaseTime, type QuietHours } from "./quiet.ts";
-import { itemPayload, messagePayload, summaryPayload, type ApnsPayload } from "./push/payload.ts";
+import { itemPayload, messagePayload, summaryPayload, SOUNDS, type ApnsPayload, type Sound, type SoundChoice } from "./push/payload.ts";
 import type { PushTransport } from "./push/transport.ts";
 
 // ---------- row types ----------
@@ -42,6 +42,8 @@ interface AccountRow {
   tz: string;
   tz_follows_device: number;
   key_fingerprint: string | null;
+  sound: Sound;
+  urgent_sound: Sound;
 }
 
 export interface AgentRow {
@@ -133,6 +135,7 @@ interface PushRow {
   attempts: number;
   /** Reply pushes: the message they're for (messages.id). */
   message_row_id: number | null;
+  priority: Priority | null;
 }
 
 /** Transient delivery failures (network, 429, 5xx) per push before giving up: about 40 minutes of retries. */
@@ -1318,6 +1321,8 @@ export class Herald {
       quiet_end: a.quiet_end,
       tz: a.tz,
       tz_follows_device: a.tz_follows_device === 1,
+      sound: a.sound,
+      urgent_sound: a.urgent_sound,
       agents: this.listAgents(accountId),
     };
   }
@@ -1343,6 +1348,14 @@ export class Herald {
       sets.push("tz_follows_device = ?");
       params.push(input.tz_follows_device ? 1 : 0);
     }
+    for (const f of ["sound", "urgent_sound"] as const) {
+      if (input[f] === undefined) continue;
+      if (!(SOUNDS as readonly unknown[]).includes(input[f])) {
+        throw new HttpError(400, "invalid", `${f} must be one of ${SOUNDS.join(", ")}`);
+      }
+      sets.push(`${f} = ?`);
+      params.push(input[f]);
+    }
     if (sets.length) this.db.prepare(`UPDATE accounts SET ${sets.join(", ")} WHERE id = ?`).run(...params, accountId);
     return this.settings(accountId);
   }
@@ -1361,6 +1374,11 @@ export class Herald {
   // ======================================================================
   // Push scheduling
   // ======================================================================
+
+  private sounds(accountId: number): SoundChoice {
+    const a = this.db.prepare(`SELECT sound, urgent_sound FROM accounts WHERE id = ?`).get(accountId) as AccountRow;
+    return { normal: a.sound, urgent: a.urgent_sound };
+  }
 
   private quiet(accountId: number): QuietHours {
     const a = this.db.prepare(`SELECT quiet_start, quiet_end, tz FROM accounts WHERE id = ?`).get(accountId) as AccountRow;
@@ -1629,6 +1647,7 @@ export class Herald {
       if (live.length === 0) continue;
 
       const badge = this.badge(device.account_id);
+      const sounds = this.sounds(device.account_id);
       const target = { token: device.push_token, env: device.push_env ?? "production" } as const;
       const held = live.filter((l) => l.push.held !== 0);
 
@@ -1636,8 +1655,9 @@ export class Herald {
       const batches: { pushes: PushRow[]; payload: ApnsPayload; collapseId?: string }[] = [];
       if (held.length > 1) {
         const quiet = held.some((l) => l.push.held === HELD_QUIET);
+        const urgent = held.some((l) => l.push.priority === "high" || l.push.priority === "critical");
         const items = held.map((l) => ({ id: l.item.id, agent: l.item.agent_name, key_id: l.item.key_id }));
-        batches.push({ pushes: held.map((l) => l.push), payload: summaryPayload(items, badge, { quiet }), collapseId: `summary-${device.id}` });
+        batches.push({ pushes: held.map((l) => l.push), payload: summaryPayload(items, badge, { quiet, urgent }, sounds), collapseId: `summary-${device.id}` });
       }
       for (const l of live) {
         if (held.length > 1 && l.push.held !== 0) continue;
@@ -1645,7 +1665,8 @@ export class Herald {
         if (l.push.reason === "message") {
           batches.push({
             pushes: [l.push],
-            payload: messagePayload({ id: it.id, key_id: it.key_id, agent: it.agent_name }, badge, l.push.message_row_id ?? null),
+            // The push's own priority: the item's, capped as when it was queued.
+            payload: messagePayload({ id: it.id, key_id: it.key_id, agent: it.agent_name, priority: l.push.priority ?? it.priority }, badge, l.push.message_row_id ?? null, sounds),
             collapseId: `message-${it.id}`,
           });
           continue;
@@ -1653,8 +1674,10 @@ export class Herald {
         batches.push({
           pushes: [l.push],
           payload: itemPayload(
-            { id: it.id, key_id: it.key_id, agent: it.agent_name, priority: it.priority, revision: it.revision, preview: it.preview },
-            badge
+            // The push's own priority, so the human's and the admin's caps also cap sound and interruption level.
+            { id: it.id, key_id: it.key_id, agent: it.agent_name, priority: l.push.priority ?? it.priority, revision: it.revision, preview: it.preview },
+            badge,
+            sounds
           ),
           collapseId: `item-${it.id}`,
         });

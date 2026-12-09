@@ -22,6 +22,31 @@ export interface PushableItem {
   preview: string | null;
 }
 
+/**
+ * Sound choices. "default" is iOS's own, "none" is silent, the rest are bundled with the app as
+ * `<name>.caf` (apple/Herald/App/Sounds, made by apple/sounds/make.py).
+ */
+export const SOUNDS = ["default", "none", "chime", "ping", "bell", "pulse", "alert"] as const;
+export type Sound = (typeof SOUNDS)[number];
+
+/**
+ * The account's choices: `urgent` for anything pushed at high or critical (an item, a reply under such an
+ * item, or a summary that holds one, so a silenced Normal can't swallow an urgent item); `normal` for the
+ * rest. "Pushed at" is the effective priority, after the human's and the admin's caps.
+ */
+export interface SoundChoice {
+  normal: Sound;
+  urgent: Sound;
+}
+
+export const DEFAULT_SOUNDS: SoundChoice = { normal: "default", urgent: "default" };
+
+/** `aps.sound` for a choice: omitted when silent. */
+export function apsSound(sound: Sound): string | undefined {
+  if (sound === "none") return undefined;
+  return sound === "default" ? "default" : `${sound}.caf`;
+}
+
 /** APNs rejects payloads over 4096 bytes. */
 export const APNS_MAX_BYTES = 4096;
 
@@ -38,12 +63,14 @@ export function interruptionLevel(priority: string): "active" | "time-sensitive"
   return priority === "low" ? "active" : "time-sensitive";
 }
 
-export function itemPayload(item: PushableItem, badge: number): ApnsPayload {
+export function itemPayload(item: PushableItem, badge: number, sounds: SoundChoice = DEFAULT_SOUNDS): ApnsPayload {
+  const sound =
+    item.priority === "low" ? undefined : apsSound(item.priority === "normal" ? sounds.normal : sounds.urgent);
   const payload: ApnsPayload = {
     aps: {
       alert: { title: item.agent, body: "New item" },
       badge,
-      sound: item.priority !== "low" ? "default" : undefined,
+      sound,
       "mutable-content": 1,
       category: E2E_CATEGORY,
       "thread-id": `agent.${item.agent}`,
@@ -64,15 +91,16 @@ export const MESSAGE_CATEGORY = "herald.message";
  * the item and shows the newest agent message, decrypted.
  */
 export function messagePayload(
-  item: { id: number; key_id: string; agent: string },
+  item: { id: number; key_id: string; agent: string; priority?: Priority },
   badge: number,
-  messageRowId: number | null = null
+  messageRowId: number | null = null,
+  sounds: SoundChoice = DEFAULT_SOUNDS
 ): ApnsPayload {
   return {
     aps: {
       alert: { title: item.agent, body: "New message" },
       badge,
-      sound: "default",
+      sound: apsSound(item.priority === "high" || item.priority === "critical" ? sounds.urgent : sounds.normal),
       "mutable-content": 1,
       category: MESSAGE_CATEGORY,
       "thread-id": `agent.${item.agent}`,
@@ -102,7 +130,12 @@ export const SUMMARY_MAX_ITEMS = 20;
  * One push for several held items. The server can't read titles, so the text
  * is generic; the extension fetches the listed items and writes their titles.
  */
-export function summaryPayload(items: SummaryItem[], badge: number, opts: { quiet: boolean }): ApnsPayload {
+export function summaryPayload(
+  items: SummaryItem[],
+  badge: number,
+  opts: { quiet: boolean; urgent?: boolean },
+  sounds: SoundChoice = DEFAULT_SOUNDS
+): ApnsPayload {
   const agents = [...new Set(items.map((i) => i.agent))];
   const n = items.length;
   return {
@@ -112,7 +145,7 @@ export function summaryPayload(items: SummaryItem[], badge: number, opts: { quie
         body: opts.quiet ? `${n} items arrived during quiet hours` : `${n} new items`,
       },
       badge,
-      sound: "default",
+      sound: apsSound(opts.urgent ? sounds.urgent : sounds.normal),
       "mutable-content": 1,
       category: "herald.open",
       "thread-id": agents.length === 1 ? `agent.${agents[0]}` : "herald.summary",

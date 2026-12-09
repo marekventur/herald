@@ -233,6 +233,22 @@ describe("priority cap and push budget (security review L8)", () => {
     assert.match(String(h.push.sent.at(-1)!.headers.collapseId), /^summary-/);
   });
 
+  test("a summary holding a high item uses the urgent sound, even with Normal silenced", async () => {
+    const agent = await h.addAgent("small", false, "standard");
+    const phone = await h.addPhone();
+    await h.req("PATCH", "/v1/settings", phone.token, { sound: "none", urgent_sound: "alert" });
+    for (let i = 0; i < S.pushesPerHour + 2; i++) {
+      h.clock.t += 2 * MIN;
+      await h.post(agent, `k${i}`, { title: `t${i}`, priority: "high" });
+      await h.herald.flush();
+    }
+    h.clock.t += 60 * MIN;
+    await h.herald.flush();
+    const last = h.push.sent.at(-1)!;
+    assert.match(String(last.headers.collapseId), /^summary-/);
+    assert.equal((last.payload.aps as any).sound, "alert.caf");
+  });
+
   test("critical is capped to high unless the admin opts the agent in, so it stays inside the budget", async () => {
     assert.equal(await alerts("high", "critical"), S.pushesPerHour);
   });
