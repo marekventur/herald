@@ -42,10 +42,29 @@ final class AppModel: ObservableObject {
     /// Never from a refresh: one in the background (a lock-screen action, a Mac with its window
     /// closed) would mark a reply read that nobody saw.
     func markRepliesSeen(_ itemId: Int) {
+        acknowledgeIfCritical(itemId)
         guard let item = items.first(where: { $0.id == itemId }), replies.hasUnread(item.server) else { return }
         replies.markSeen(item.server)
         saveReplies()
     }
+
+    /// An open critical item on screen: tell the server, so its alert stops repeating. Once per item
+    /// version (an update, re-alert or snooze ending changes `updatedAt`; `seen` itself doesn't), not on
+    /// every refresh. Best effort: a failure
+    /// is forgotten so the next appearance retries, and an older server just repeats for its hour.
+    private func acknowledgeIfCritical(_ itemId: Int) {
+        guard let item = items.first(where: { $0.id == itemId }), item.server.priority == .critical,
+              item.server.state == .open, let client else { return }
+        let mark = "\(itemId)/\(item.server.updatedAt)"
+        guard !acknowledged.contains(mark) else { return }
+        acknowledged.insert(mark)
+        Task {
+            do { try await client.markSeen(itemId: itemId) } catch { acknowledged.remove(mark) }
+        }
+    }
+
+    /// "itemId/updatedAt" pairs already acknowledged in this run of the app.
+    private var acknowledged: Set<String> = []
 
     /// A reply's notification was acted on: what it showed is read, even if the app never opens it.
     func markRepliesSeen(_ itemId: Int, messageId: Int?, deliveredAt date: Date) {
@@ -208,7 +227,7 @@ final class AppModel: ObservableObject {
         do {
             let link = try SetupLink(text)
             if self.link != nil && !replacing {
-                error = "This phone is already set up. To switch, use Settings › Pair again."
+                error = "This \(ThisDevice.noun) is already set up. To switch, use Settings › Pair again."
                 return nil
             }
             return PairingRequest(text: text, link: link, replacing: replacing)
@@ -254,13 +273,13 @@ final class AppModel: ObservableObject {
             HeraldWidgets.reloadAll()
             try? await UNUserNotificationCenter.current().setBadgeCount(inbox.badge)
             if let fp = inbox.keyFingerprint, fp != client.key.fingerprint {
-                error = "The account's key changed (now \(fp)). Set this phone up again with herald device add."
+                error = "The account's key changed (now \(fp)). Set this \(ThisDevice.noun) up again with herald device add."
             } else {
                 error = nil
             }
         } catch let e as APIError where e.isUnauthorized {
             staleSince = nil
-            error = "This phone was removed from the account. Set it up again with herald device add."
+            error = "This \(ThisDevice.noun) was removed from the account. Set it up again with herald device add."
         } catch let e as URLError where e.code == .cancelled {
             // Cancelled (the view went away mid-refresh): nothing failed, so say nothing.
         } catch is URLError where lastSynced != nil {

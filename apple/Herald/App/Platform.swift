@@ -17,6 +17,15 @@ enum Clipboard {
         NSPasteboard.general.string(forType: .string)
         #endif
     }
+
+    static func copy(_ text: String) {
+        #if os(iOS)
+        UIPasteboard.general.string = text
+        #else
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
+    }
 }
 
 enum RemotePush {
@@ -133,4 +142,13 @@ extension Color {
         Color.primary.opacity(0.08)
         #endif
     }
+}
+
+/// What to call the device the app runs on, in user-facing text: "this phone" or "this Mac".
+enum ThisDevice {
+    #if os(macOS)
+    static let noun = "Mac"
+    #else
+    static let noun = "phone"
+    #endif
 }

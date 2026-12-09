@@ -59,6 +59,7 @@ echo '{"url": "https://herald.example.com"}' > ~/.config/herald/config.json
 herald init                              # makes ~/.config/herald/key and registers its fingerprint
 herald agent add assistant               # writes ~/.config/herald/assistant.token
 herald device add "My iPhone"            # QR code for the app; waits until the phone has scanned it
+herald device add "My Mac" --show-link  # a Mac has no camera: prints the link to click or paste instead
 herald test --as assistant               # a synthetic question, to check the whole path
 ```
 

@@ -1,8 +1,23 @@
 import AVFoundation
 import HeraldCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
+/// The first-run screen. The phone scans a QR code; the Mac has no camera, so it gets its own.
 struct SetupView: View {
+    var body: some View {
+        #if os(macOS)
+        MacSetupView()
+        #else
+        PhoneSetupView()
+        #endif
+    }
+}
+
+#if os(iOS)
+struct PhoneSetupView: View {
     @EnvironmentObject private var model: AppModel
     @State private var pasted = ""
 
@@ -42,6 +57,146 @@ struct SetupView: View {
         }
     }
 }
+#endif
+
+#if os(macOS)
+/// Setting up the Mac. No camera, so no QR code: `--show-link` makes the CLI print the setup link,
+/// and the user either clicks it in the terminal or copies it and pastes it here. Clicking works over
+/// SSH too: the terminal on this Mac is what follows the link, and the herald:// scheme opens Herald.
+/// Either way the link goes through `requestPairing`, so the confirmation sheet comes first.
+struct MacSetupView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var copied = false
+    @State private var copiedReset: Task<Void, Never>?
+
+    static let command = "herald device add \"My Mac\" --show-link"
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 28) {
+                    header
+                    VStack(alignment: .leading, spacing: 20) {
+                        step(1, "On the computer where your agents run, open a terminal and run:") {
+                            commandBox
+                        }
+                        step(2, "It prints a setup link. Click it to open it in Herald, or copy it and paste it here.") {
+                            pasteButton
+                        }
+                    }
+                    if let error = model.error {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    Divider()
+                    security
+                }
+                .frame(maxWidth: 420)
+                .padding(32)
+                .frame(maxWidth: .infinity, minHeight: geo.size.height)
+            }
+        }
+    }
+
+    private var header: some View {
+        VStack(spacing: 10) {
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 80, height: 80)
+                .accessibilityHidden(true)
+            Text("Set up Herald on this Mac")
+                .font(.title2.weight(.semibold))
+                .multilineTextAlignment(.center)
+            Text("Your agents' questions, to-dos and notices, here and in the menu bar.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func step<Content: View>(_ n: Int, _ text: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text("\(n)")
+                .font(.callout.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.accentColor))
+                .accessibilityLabel("Step \(n)")
+            VStack(alignment: .leading, spacing: 10) {
+                Text(text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 1)
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var commandBox: some View {
+        HStack(spacing: 8) {
+            Text(Self.command)
+                .font(.system(.callout, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                Clipboard.copy(Self.command)
+                copied = true
+                copiedReset?.cancel()
+                copiedReset = Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Task.isCancelled { copied = false }
+                }
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .frame(width: 16)
+            }
+            .buttonStyle(.borderless)
+            .help("Copy command")
+            .accessibilityLabel(copied ? "Copied" : "Copy command")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.bubbleBackground))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.1)))
+    }
+
+    /// One action: read the clipboard and validate it. A wrong or empty clipboard says why below.
+    private var pasteButton: some View {
+        Button {
+            let text = Clipboard.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if text.isEmpty {
+                model.error = "The clipboard is empty. Copy the herald://pair link from the terminal first."
+            } else {
+                model.requestPairing(text)
+            }
+        } label: {
+            Label("Paste Setup Link", systemImage: "doc.on.clipboard")
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .keyboardShortcut(.defaultAction)
+    }
+
+    private var security: some View {
+        Label {
+            Text("End-to-end encrypted: the server only relays ciphertext. The setup link carries your account key, so treat it like a password.")
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "lock.fill")
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+#endif
 
 /// Where the inbox's navigation stack can go.
 enum Route: Hashable {
@@ -141,7 +296,7 @@ struct InboxRows: View {
             } header: {
                 Text("Sealed with your old key")
             } footer: {
-                Text("These came before the account key was changed, so this phone can't read them. "
+                Text("These came before the account key was changed, so this \(ThisDevice.noun) can't read them. "
                      + "If they still matter, their agent sends them again as new items.")
             }
         }
@@ -567,6 +722,8 @@ struct ItemDetailView: View {
             // Replies count as read only while this is really on screen.
             .onAppear { if scenePhase == .active { model.markRepliesSeen(itemId) } }
             .onChange(of: item.messages.count) { if scenePhase == .active { model.markRepliesSeen(itemId) } }
+            // A re-alert of the item already on screen: seen again (acknowledges a critical repeat).
+            .onChange(of: item.server.updatedAt) { if scenePhase == .active { model.markRepliesSeen(itemId) } }
             .onChange(of: scenePhase) { _, phase in if phase == .active { model.markRepliesSeen(itemId) } }
             .safeAreaInset(edge: .bottom) { bottomPanel(item) }
             #if os(macOS)
@@ -623,7 +780,7 @@ struct ItemDetailView: View {
             }
             if let error = item.error {
                 Label(item.isOldKey
-                      ? "Sealed with the account key you replaced, so this phone can't read it. Dismiss it; if it still matters, its agent sends it again."
+                      ? "Sealed with the account key you replaced, so this \(ThisDevice.noun) can't read it. Dismiss it; if it still matters, its agent sends it again."
                       : "Can't decrypt: \(String(describing: error))",
                       systemImage: "lock.trianglebadge.exclamationmark")
                     .font(.footnote)
@@ -1028,10 +1185,10 @@ struct SettingsView: View {
                         LabeledContent("Server", value: link.server.host ?? link.server.absoluteString)
                         LabeledContent("Key fingerprint", value: link.key.fingerprint)
                             .font(.system(.body, design: .monospaced))
-                        if let device = model.me?.device { LabeledContent("This phone", value: device.name) }
+                        if let device = model.me?.device { LabeledContent("This \(ThisDevice.noun)", value: device.name) }
                     }
                     Section {
-                        Text("Compare the fingerprint with `herald key show` on your computer. If they differ, this phone can't read your items.")
+                        Text("Compare the fingerprint with `herald key show` on your computer. If they differ, this \(ThisDevice.noun) can't read your items.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     SoundsSection()
@@ -1043,7 +1200,7 @@ struct SettingsView: View {
                         }
                     } footer: {
                         Text("Copy a new link from `herald device add`, then tap this. You'll see the server and key "
-                             + "before anything changes. Links opened from elsewhere are refused while this phone is set up.")
+                             + "before anything changes. Links opened from elsewhere are refused while this \(ThisDevice.noun) is set up.")
                     }
                     if let error = model.error {
                         Section { Text(error).foregroundStyle(.red) }
@@ -1053,14 +1210,14 @@ struct SettingsView: View {
                     LabeledContent("Version", value: AppModel.appVersion)
                 }
                 Section {
-                    Button("Remove from this phone", role: .destructive) { confirmReset = true }
+                    Button("Remove from this \(ThisDevice.noun)", role: .destructive) { confirmReset = true }
                 }
             }
             .navigationTitle("Settings")
             .toolbar { Button("Done") { dismiss() } }
             // Its own sheet: the app's root one can't show over this one.
             .sheet(item: $repair) { request in PairingConfirmView(request: request) }
-            .confirmationDialog("Remove the key and token from this phone?", isPresented: $confirmReset, titleVisibility: .visible) {
+            .confirmationDialog("Remove the key and token from this \(ThisDevice.noun)?", isPresented: $confirmReset, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) {
                     model.reset()
                     dismiss()
@@ -1357,11 +1514,11 @@ struct PairingConfirmView: View {
                 }
                 if request.replacing {
                     Section {
-                        Text("This phone will then show that server's inbox instead of the current one.")
+                        Text("This \(ThisDevice.noun) will then show that server's inbox instead of the current one.")
                     }
                 }
             }
-            .navigationTitle(request.replacing ? "Pair again?" : "Pair this phone?")
+            .navigationTitle(request.replacing ? "Pair again?" : "Pair this \(ThisDevice.noun)?")
             .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

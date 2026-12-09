@@ -181,6 +181,168 @@ describe("push dispatch", () => {
     assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.badge, 1);
   });
 
+  describe("critical repeats until acknowledged", () => {
+    async function critical(name = "pager") {
+      const { agent, device } = await h.setup({ agent: name });
+      await h.req("PATCH", `/v1/admin/agents/${name}`, h.admin, { priority_cap: "critical" });
+      return { agent, device };
+    }
+    const reasons = () => h.push.sent.map((p) => (p.payload.herald as any).item_id);
+    async function minutes(n: number) {
+      for (let i = 0; i < n; i++) {
+        h.clock.t += MIN;
+        await h.herald.tick();
+      }
+    }
+
+    test("every 3 minutes until opened; opening stops it", async () => {
+      const { agent, device } = await critical();
+      await h.post(agent, "fire", { title: "Prod is down", priority: "critical" });
+      await h.herald.tick();
+      assert.equal(h.push.sent.length, 1);
+      await minutes(2);
+      assert.equal(h.push.sent.length, 1, "not before 3 minutes");
+      await minutes(1);
+      assert.equal(h.push.sent.length, 2, "again at 3 minutes");
+      assert.equal((h.push.sent[1].payload.aps as any)["interruption-level"], "time-sensitive");
+      await minutes(3);
+      assert.equal(h.push.sent.length, 3);
+
+      const { raw } = await h.phoneItem(device, agent.name, "fire");
+      assert.equal((await h.req("POST", `/v1/inbox/${raw.id}/seen`, device.token)).status, 200);
+      await minutes(15);
+      assert.equal(h.push.sent.length, 3, "seen: no more");
+      assert.equal((await h.req("GET", `/v1/items/${h.keyId(agent.name, "fire")}`, agent.token)).body.item.state, "open", "still open");
+    });
+
+    test("gives up an hour after the alert started", async () => {
+      const { agent } = await critical();
+      await h.post(agent, "fire", { title: "Prod is down", priority: "critical" });
+      await h.herald.tick();
+      await minutes(60);
+      const n = h.push.sent.length;
+      assert.ok(n >= 18 && n <= 21, `about 20 alerts in the hour, got ${n}`);
+      await minutes(30);
+      assert.equal(h.push.sent.length, n, "none after the hour");
+      const row = h.herald.db.prepare(`SELECT repeat_from FROM items`).get() as { repeat_from: number | null };
+      assert.equal(row.repeat_from, null, "and the alert is forgotten");
+    });
+
+    test("snoozing or dismissing stops it; a plain GET (as the notification extension does) doesn't", async () => {
+      const { agent, device } = await critical();
+      await h.post(agent, "a", { title: "a", priority: "critical" });
+      await h.post(agent, "b", { title: "b", priority: "critical" });
+      await h.herald.tick();
+      const a = (await h.phoneItem(device, agent.name, "a")).raw.id;
+      const b = (await h.phoneItem(device, agent.name, "b")).raw.id;
+      await h.req("GET", `/v1/inbox/${b}`, device.token);
+      await h.req("POST", `/v1/inbox/${a}/snooze`, device.token, { for: "2h" });
+      const before = h.push.sent.length;
+      await minutes(3);
+      assert.deepEqual(reasons().slice(before), [b], "only b repeats");
+      await h.req("POST", `/v1/inbox/${b}/dismiss`, device.token);
+      await minutes(10);
+      assert.equal(reasons().slice(before).length, 1);
+    });
+
+    test("high items alert once; so does critical from an agent not opted in", async () => {
+      const { agent } = await h.setup({ agent: "plain" });
+      await h.post(agent, "h", { title: "high", priority: "high" });
+      await h.post(agent, "c", { title: "capped", priority: "critical" });
+      await h.herald.tick();
+      const n = h.push.sent.length;
+      await minutes(10);
+      assert.equal(h.push.sent.length, n);
+    });
+
+    test("an answer from the phone stops it", async () => {
+      const { agent, device } = await critical();
+      await h.post(agent, "q", {
+        title: "Fail over?", priority: "critical",
+        options: [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }],
+      });
+      await h.herald.tick();
+      assert.equal((await h.phoneAnswer(device, agent.name, "q", { option_id: "yes", option_label: "Yes" })).status, 200);
+      await minutes(10);
+      assert.equal(h.push.sent.length, 1);
+    });
+
+    test("a message from the phone stops it, and the item stays open", async () => {
+      const { agent, device } = await critical();
+      await h.post(agent, "m", { title: "Disk full", priority: "critical" });
+      await h.herald.tick();
+      const { raw } = await h.phoneItem(device, agent.name, "m");
+      const messageId = "msg-" + "a".repeat(12);
+      const envelope = e2e.encryptMessage(h.keys, agent.name, h.keyId(agent.name, "m"), "human", messageId, "On it");
+      assert.equal((await h.req("POST", `/v1/inbox/${raw.id}/messages`, device.token, { message_id: messageId, envelope })).status, 200);
+      await minutes(10);
+      assert.equal(h.push.sent.filter((p) => !(p.payload.herald as any).message).length, 1);
+      assert.equal((await h.req("GET", `/v1/items/${h.keyId(agent.name, "m")}`, agent.token)).body.item.state, "open");
+    });
+
+    test("a re-alert after it was seen starts a new hour", async () => {
+      const { agent, device } = await critical();
+      await h.post(agent, "fire", { title: "Prod is down", priority: "critical" });
+      await h.herald.tick();
+      const { raw } = await h.phoneItem(device, agent.name, "fire");
+      await h.req("POST", `/v1/inbox/${raw.id}/seen`, device.token);
+      await minutes(10);
+      assert.equal(h.push.sent.length, 1);
+      await h.post(agent, "fire", { title: "Prod is still down", priority: "critical" }, { realert: true });
+      await h.herald.tick();
+      assert.equal(h.push.sent.length, 2, "the re-alert");
+      await minutes(3);
+      assert.equal(h.push.sent.length, 3, "and it repeats again");
+    });
+
+    test("an agent update that re-queues a pending push keeps it seen", async () => {
+      const { agent, device } = await critical();
+      // Pending: due in 10 minutes. The human opens it in the list before then.
+      await h.post(agent, "later", { title: "Rotate keys", priority: "critical", notify_at: new Date(h.clock.t + 10 * MIN).toISOString() });
+      await h.herald.tick();
+      assert.equal(h.push.sent.length, 0);
+      const { raw } = await h.phoneItem(device, agent.name, "later");
+      await h.req("POST", `/v1/inbox/${raw.id}/seen`, device.token);
+      // A plain update re-queues the pending push: not a new alert.
+      await h.post(agent, "later", { title: "Rotate keys (updated)", priority: "critical", notify_at: new Date(h.clock.t + 10 * MIN).toISOString() });
+      await minutes(30);
+      assert.equal(h.push.sent.length, 1, "alerts once at notify_at, no repeats");
+    });
+
+    test("an update raising the item to critical alerts and starts repeating", async () => {
+      const { agent } = await critical();
+      await h.post(agent, "disk", { title: "Disk at 80%", priority: "high" });
+      await h.herald.tick();
+      await minutes(10);
+      assert.equal(h.push.sent.length, 1, "high: once");
+      await h.post(agent, "disk", { title: "Disk at 99%", priority: "critical" });
+      await h.herald.tick();
+      assert.equal(h.push.sent.length, 2, "escalation alerts");
+      await minutes(3);
+      assert.equal(h.push.sent.length, 3, "and repeats");
+    });
+
+    test("an update that leaves it critical doesn't restart a seen alert", async () => {
+      const { agent, device } = await critical();
+      await h.post(agent, "fire", { title: "Prod is down", priority: "critical" });
+      await h.herald.tick();
+      const { raw } = await h.phoneItem(device, agent.name, "fire");
+      await h.req("POST", `/v1/inbox/${raw.id}/seen`, device.token);
+      await h.post(agent, "fire", { title: "Prod is down (details)", priority: "critical" });
+      await minutes(10);
+      assert.equal(h.push.sent.length, 1);
+    });
+
+    test("lowering the cap mid-alert ends the repeats", async () => {
+      const { agent } = await critical();
+      await h.post(agent, "fire", { title: "x", priority: "critical" });
+      await h.herald.tick();
+      await h.req("PATCH", "/v1/admin/agents/pager", h.admin, { priority_cap: "high" });
+      await minutes(10);
+      assert.equal(h.push.sent.length, 1);
+    });
+  });
+
   test("sounds: the account's choice for normal, another for urgent; low stays silent; bad values refused", async () => {
     const { agent, device } = await h.setup();
     const before = (await h.req("GET", "/v1/settings", device.token)).body;

@@ -988,11 +988,11 @@ async function deviceAdd(name, flags) {
         ` (valid until ${new Date(result.pending_until).toLocaleTimeString()}):`,
       "",
       qr ?? (flags["show-link"]
-        ? `Copy this link, then in Herald on the Mac choose "Paste setup link":\n${uri}`
+        ? `Click this link to open it in Herald, or copy it and choose "Paste Setup Link" in Herald:\n${uri}`
         : `(no QR renderer installed; open this link on the phone instead)\n${uri}`),
       "",
       `Key fingerprint: ${keys.fingerprint}   (the app must show the same)`,
-      "Waiting for the phone… (Ctrl-C to stop waiting; the device stays pending for 10 minutes)",
+      "Waiting for the device… (Ctrl-C to stop waiting; it stays pending for 10 minutes)",
     ].join("\n") + "\n"
   );
   const deadline = Date.parse(result.pending_until);
