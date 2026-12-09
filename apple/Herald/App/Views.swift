@@ -1293,9 +1293,10 @@ enum NotificationSound: String, CaseIterable, Identifiable {
 private struct SoundsSection: View {
     @EnvironmentObject private var model: AppModel
     @State private var settings: SoundSettings?
-    /// What the server last said it holds (a load, or a save's response; saves run in order, so the
-    /// latest response is the server's state). The fallback when a save fails and so does the refetch.
-    @State private var confirmed: SoundSettings?
+    /// Per field, what the server last said it holds: that field's own save responses (saves for a
+    /// field run in order, so the latest is the server's state), and loads made while no save for the
+    /// field was in flight or started. The fallback when a save fails and so does the refetch.
+    @State private var confirmed: [String: String] = [:]
     @State private var failed = false
     @State private var player: AVAudioPlayer?
     /// The newest save per field ("sound", "urgent_sound"), until it settles: the next save waits for it,
@@ -1364,7 +1365,7 @@ private struct SoundsSection: View {
             do {
                 let saved = try await field == "sound"
                     ? client.updateSounds(sound: value) : client.updateSounds(urgentSound: value)
-                confirmed = saved
+                confirmed[field] = get(field, saved)
                 guard generation[field] == n, var now = settings else { return }
                 saving[field] = nil
                 set(field, get(field, saved), in: &now)
@@ -1373,8 +1374,8 @@ private struct SoundsSection: View {
                 guard generation[field] == n else { return }
                 saving[field] = nil
                 model.error = "Couldn't save the sound: \(error.localizedDescription)"
-                if await !load(), generation[field] == n, var now = settings, let confirmed {
-                    set(field, get(field, confirmed), in: &now)
+                if await !load(), generation[field] == n, var now = settings, let last = confirmed[field] {
+                    set(field, last, in: &now)
                     settings = now
                 }
             }
@@ -1385,12 +1386,18 @@ private struct SoundsSection: View {
     @discardableResult
     private func load() async -> Bool {
         guard let client = model.client else { return false }
+        let fields = ["sound", "urgent_sound"]
+        // A save in flight, or one started while loading, may land after the server answered this.
+        let settled = fields.filter { saving[$0] == nil }
+        let started = generation
         do {
             let server = try await client.soundSettings()
-            confirmed = server
+            for field in settled where saving[field] == nil && generation[field] == started[field] {
+                confirmed[field] = get(field, server)
+            }
             guard var now = settings else { settings = server; return true }
             // A field whose save is still in flight keeps the pick on screen; its save will settle it.
-            for field in ["sound", "urgent_sound"] where saving[field] == nil {
+            for field in fields where saving[field] == nil {
                 set(field, get(field, server), in: &now)
             }
             settings = now
