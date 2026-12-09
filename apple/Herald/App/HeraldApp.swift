@@ -21,12 +21,22 @@ struct HeraldApp: App {
         #if os(macOS)
         // A single window: opening it from the menu bar brings this one back, never a second.
         Window("Herald", id: "main") {
-            root.frame(minWidth: 420, idealWidth: 480, minHeight: 520, idealHeight: 720)
+            // Wide enough for the list and the selected item side by side (MacInboxView).
+            root.frame(minWidth: 640, idealWidth: 960, minHeight: 480, idealHeight: 680)
         }
-        .defaultSize(width: 480, height: 720)
+        .defaultSize(width: 960, height: 680)
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Refresh") { Task { await model.refresh() } }.keyboardShortcut("r")
+            }
+            // Settings stays a sheet on the window (it is the phone's view); this puts it in the app menu.
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    model.showSettings = true
+                    model.showMainWindow?()
+                }
+                .keyboardShortcut(",")
+                .disabled(model.link == nil)
             }
         }
 
@@ -124,7 +134,7 @@ struct MenuBarContent: View {
     }
 
     private func show(_ id: Int?) {
-        if let id { model.path = [.item(id)] }
+        if let id { model.show(itemId: id) }
         openWindow(id: "main")
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
