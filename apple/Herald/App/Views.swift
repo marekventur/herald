@@ -220,6 +220,7 @@ struct InboxRow: View {
     var body: some View {
         HStack(spacing: 0) {
             NavigationLink(value: Route.item(item.id)) { ItemRow(item: item, linkHost: link?.host) }
+                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
             if let url = link {
                 Button { openURL(url) } label: {
                     Image(systemName: "arrow.up.forward.square").font(.title2).foregroundStyle(.tint)
@@ -309,12 +310,19 @@ struct ItemRow: View {
             HStack(spacing: 8) {
                 caption
                     .lineLimit(1)
+                    .layoutPriority(0)
                 Spacer(minLength: 0)
-                if inHistory {
-                    Text(ItemText.stateWord(item.server.state))
-                } else if let due = item.content?.due {
-                    DueLabel(due: due, isOpen: true)
+                // The caption truncates first; the state or due date stays whole, on one line.
+                Group {
+                    if inHistory {
+                        Text(ItemText.stateWord(item.server.state))
+                    } else if let due = item.content?.due {
+                        DueLabel(due: due, isOpen: true, compact: true)
+                    }
                 }
+                .lineLimit(1)
+                .fixedSize()
+                .layoutPriority(1)
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
@@ -713,21 +721,19 @@ private struct PriorityMarker: View {
     }
 }
 
-/// "Due 10 Dec" (or with a time), red once it has passed on an open item.
+/// "Due 10 Dec" (or with a time), red once it has passed on an open item. `compact` (list rows): the
+/// weekday within the coming week ("Due Fri 13:00"), and no "at".
 private struct DueLabel: View {
     let due: String
     let isOpen: Bool
+    var compact = false
 
     var body: some View {
         if let date = HeraldDate.parse(due) {
             let dateOnly = HeraldDate.isDateOnly(due)
             let overdue = isOpen && (dateOnly ? date < Calendar.current.startOfDay(for: Date()) : date < Date())
             Label {
-                if dateOnly {
-                    Text("Due \(date.formatted(.dateTime.day().month(.abbreviated)))")
-                } else {
-                    Text("Due \(date.formatted(.dateTime.day().month(.abbreviated).hour().minute()))")
-                }
+                Text("Due \(Self.text(date, dateOnly: dateOnly, compact: compact))")
             } icon: {
                 Image(systemName: "calendar")
             }
@@ -736,6 +742,16 @@ private struct DueLabel: View {
             Label("Due \(due)", systemImage: "calendar")
                 .foregroundStyle(.secondary)
         }
+    }
+
+    static func text(_ date: Date, dateOnly: Bool, compact: Bool, now: Date = Date()) -> String {
+        let cal = Calendar.current
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: now), to: cal.startOfDay(for: date)).day ?? 99
+        let day: Date.FormatStyle = compact && (0..<7).contains(days)
+            ? .dateTime.weekday(.abbreviated) : .dateTime.day().month(.abbreviated)
+        if dateOnly { return date.formatted(day) }
+        let time = date.formatted(.dateTime.hour().minute())
+        return compact ? "\(date.formatted(day)) \(time)" : date.formatted(day.hour().minute())
     }
 }
 
