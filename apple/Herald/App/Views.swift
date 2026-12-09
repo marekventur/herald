@@ -919,7 +919,8 @@ private struct SoundsSection: View {
     @State private var settings: SoundSettings?
     @State private var failed = false
     @State private var player: AVAudioPlayer?
-    /// The newest save per field ("sound", "urgent_sound"), until it settles: load() leaves that field alone.
+    /// The newest save per field ("sound", "urgent_sound"), until it settles: the next save waits for it,
+    /// and load() leaves that field alone.
     @State private var saving: [String: Task<Void, Never>] = [:]
     /// Counts picks per field, so an older save's result (or failure) never overwrites a newer pick.
     @State private var generation: [String: Int] = [:]
@@ -965,10 +966,11 @@ private struct SoundsSection: View {
         field == "sound" ? s.sound : s.urgentSound
     }
 
-    /// Shows the pick at once, then saves it. Earlier saves still run (cancelling a request doesn't
-    /// undo it on the server), but only the newest pick per field may change what's shown. If the
-    /// newest save fails, the field shows what the server actually has; if that can't be fetched
-    /// either, it goes back to what was shown before the pick, so it never shows an unsaved sound.
+    /// Shows the pick at once, then saves it. Saves for a field run one after another, so the server
+    /// applies picks in the order they were made and the newest settles last; only the newest may
+    /// change what's shown. If it fails, nothing older is still in flight, so the field shows what the
+    /// server actually has; if that can't be fetched either, it goes back to what was shown before
+    /// the pick, so it never shows an unsaved sound.
     private func pick(_ value: String, field: String) {
         guard let client = model.client, var shown = settings else { return }
         let before = get(field, shown)
@@ -976,7 +978,9 @@ private struct SoundsSection: View {
         settings = shown
         let n = (generation[field] ?? 0) + 1
         generation[field] = n
+        let previous = saving[field]
         saving[field] = Task {
+            await previous?.value
             do {
                 let saved = try await field == "sound"
                     ? client.updateSounds(sound: value) : client.updateSounds(urgentSound: value)
