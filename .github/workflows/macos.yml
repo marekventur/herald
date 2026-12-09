@@ -1,0 +1,116 @@
+name: macOS (TestFlight)
+
+# The Mac app (target HeraldMac in apple/Herald/project.yml): generates the project, archives
+# and signs it manually (Apple Distribution certificate + Mac App Store profiles, and the Mac
+# Installer Distribution certificate for the .pkg, from secrets), exports a .pkg and uploads it
+# to TestFlight. Build number = this workflow's run number + 100 (Mac builds number separately
+# from iOS ones; the first ones came from an earlier repository).
+
+on:
+  # A merge to main that changes the app builds it and uploads it to TestFlight. By hand too, and
+  # on a branch (`gh workflow run macos.yml --ref BRANCH`), which builds and exports but doesn't upload.
+  # A newer push replaces a build still waiting in the queue; a running one finishes.
+  push:
+    branches: [main]
+    paths: ["apple/**", ".github/workflows/macos.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: macos
+  cancel-in-progress: false
+
+jobs:
+  testflight:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Tools
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+
+      - name: Generate project
+        working-directory: apple/Herald
+        run: xcodegen
+
+      - name: Signing
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          DIST_P12: ${{ secrets.IOS_DIST_P12 }}
+          DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+          INSTALLER_P12: ${{ secrets.MAC_INSTALLER_P12 }}
+          INSTALLER_P12_PASSWORD: ${{ secrets.MAC_INSTALLER_P12_PASSWORD }}
+          PROFILE_APP: ${{ secrets.MAC_PROFILE_APP }}
+          PROFILE_NSE: ${{ secrets.MAC_PROFILE_NSE }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          KEY=~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8
+          printf '%s\n' "$ASC_KEY_P8" > "$KEY"
+          chmod 600 "$KEY"
+          node scripts/asc-check.mjs "$KEY"
+
+          # Both certificates into a throwaway keychain. Every job gets a fresh GitHub-hosted VM, so this
+          # search list never meets the iOS workflow's, even when both run at once.
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          KCPASS=$(openssl rand -hex 16)
+          security create-keychain -p "$KCPASS" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KCPASS" "$KC"
+          echo "$DIST_P12" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -P "$DIST_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          echo "$INSTALLER_P12" | base64 --decode > "$RUNNER_TEMP/installer.p12"
+          security import "$RUNNER_TEMP/installer.p12" -P "$INSTALLER_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple:,productbuild: -k "$KCPASS" "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v "$KC"
+          rm "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/installer.p12"
+
+          # Mac profiles are .provisionprofile files, under their UUIDs.
+          for p in "$PROFILE_APP" "$PROFILE_NSE"; do
+            echo "$p" | base64 --decode > "$RUNNER_TEMP/p.provisionprofile"
+            UUID=$(security cms -D -i "$RUNNER_TEMP/p.provisionprofile" | plutil -extract UUID raw -)
+            for d in ~/Library/MobileDevice/Provisioning\ Profiles ~/Library/Developer/Xcode/UserData/Provisioning\ Profiles; do
+              mkdir -p "$d"
+              cp "$RUNNER_TEMP/p.provisionprofile" "$d/$UUID.provisionprofile"
+            done
+            echo "profile $UUID"
+          done
+
+      - name: Archive
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project apple/Herald/Herald.xcodeproj -scheme HeraldMac -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -archivePath "$RUNNER_TEMP/HeraldMac.xcarchive" \
+            CURRENT_PROJECT_VERSION=$((${{ github.run_number }} + 100)) \
+            | tee "$RUNNER_TEMP/archive.log" | grep -E "error:|warning: .*(deprecated|Sendable)|\*\* ARCHIVE" || true
+          test -d "$RUNNER_TEMP/HeraldMac.xcarchive"
+
+      - name: Export
+        run: |
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/HeraldMac.xcarchive" \
+            -exportOptionsPlist apple/Herald/ExportOptions-macOS.plist \
+            -exportPath "$RUNNER_TEMP/export"
+          ls -la "$RUNNER_TEMP/export"
+
+      - name: Upload to TestFlight
+        if: github.ref == 'refs/heads/main'
+        run: |
+          xcrun altool --upload-app -t macos -f "$RUNNER_TEMP/export/Herald.pkg" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: Logs on failure
+        if: failure()
+        run: tail -200 "$RUNNER_TEMP/archive.log" || true
+
+      - name: Clean up keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true

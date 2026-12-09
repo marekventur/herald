@@ -1,0 +1,384 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+// MARK: - Wire types (what the server sends; content is ciphertext)
+
+public struct ServerAnswer: Codable, Equatable, Sendable {
+    public var envelope: String?
+    public var answerId: String?
+    public var shownRevision: Int?
+    public var stale: Bool
+    public var device: String?
+    public var deviceId: String?
+    public var at: String
+
+    enum CodingKeys: String, CodingKey {
+        case envelope, stale, device, at
+        case answerId = "answer_id"
+        case shownRevision = "shown_revision"
+        case deviceId = "device_id"
+    }
+}
+
+public enum ItemState: String, Codable, Sendable {
+    case open, snoozed, answered, done, dismissed, expired, deleted
+
+    public var isOpen: Bool { self == .open || self == .snoozed }
+}
+
+public enum Priority: String, Codable, Sendable {
+    case low, normal, high, critical
+}
+
+public struct ServerItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: Int
+    public var agent: String
+    public var keyId: String
+    public var envelope: String?
+    public var preview: String?
+    public var contentMac: String?
+    public var priority: Priority
+    public var notifyAt: String?
+    public var expiresAt: String?
+    public var state: ItemState
+    public var snoozeUntil: String?
+    public var revision: Int
+    public var createdAt: String
+    public var updatedAt: String
+    public var closedAt: String?
+    public var closedBy: String?
+    public var contentDeleted: Bool
+    public var answer: ServerAnswer?
+    /// The conversation, oldest first. Missing from servers before conversations.
+    public var messages: [ServerMessage]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, agent, envelope, preview, priority, state, revision, answer, messages
+        case keyId = "key_id"
+        case contentMac = "content_mac"
+        case notifyAt = "notify_at"
+        case expiresAt = "expires_at"
+        case snoozeUntil = "snooze_until"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case closedAt = "closed_at"
+        case closedBy = "closed_by"
+        case contentDeleted = "content_deleted"
+    }
+}
+
+/// One message under an item, as the server holds it (ciphertext).
+public struct ServerMessage: Codable, Equatable, Identifiable, Sendable {
+    public var id: Int
+    public var messageId: String
+    public var sender: MessageSender
+    public var envelope: String
+    public var at: String
+    /// Human messages: the phone that sent it.
+    public var device: String?
+    /// Human messages: the agent has picked it up (acked its event).
+    public var seen: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, sender, envelope, at, device, seen
+        case messageId = "message_id"
+    }
+}
+
+public struct Inbox: Codable, Equatable, Sendable {
+    public var items: [ServerItem]
+    public var badge: Int
+    public var keyFingerprint: String?
+    public var serverTime: String
+
+    enum CodingKeys: String, CodingKey {
+        case items, badge
+        case keyFingerprint = "key_fingerprint"
+        case serverTime = "server_time"
+    }
+}
+
+public struct DeviceInfo: Codable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var status: String
+    public var push: String?
+    public var tz: String?
+    public var appVersion: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, status, push, tz
+        case appVersion = "app_version"
+    }
+}
+
+public struct AccountInfo: Codable, Equatable, Sendable {
+    public var name: String
+    public var keyFingerprint: String?
+    public var url: String
+
+    enum CodingKeys: String, CodingKey {
+        case name, url
+        case keyFingerprint = "key_fingerprint"
+    }
+}
+
+public struct Me: Codable, Equatable, Sendable {
+    public var device: DeviceInfo
+    public var account: AccountInfo
+}
+
+public enum PushEnvironment: String, Codable, Sendable {
+    case sandbox, production
+}
+
+/// An item with its content decrypted, or why it couldn't be.
+public struct DecryptedItem: Identifiable, Sendable {
+    /// Sealed with an account key this phone no longer has: from before a key rotation.
+    public var isOldKey: Bool {
+        if case .keyMismatch = error { return true }
+        return false
+    }
+
+    public var server: ServerItem
+    public var content: ItemContent?
+    public var answer: AnswerContent?
+    /// The conversation, decrypted; a message that won't open has `text == nil`.
+    public var messages: [DecryptedMessage] = []
+    public var error: HeraldCryptoError?
+    public var id: Int { server.id }
+}
+
+public struct DecryptedMessage: Identifiable, Equatable, Sendable {
+    public var server: ServerMessage
+    public var text: String?
+    public var id: Int { server.id }
+    public var sender: MessageSender { server.sender }
+}
+
+// MARK: - Errors and transport
+
+struct ErrorBody: Decodable {
+    struct Inner: Decodable { let code: String; let message: String }
+    let error: Inner
+}
+
+public struct APIError: Error, Equatable, Sendable {
+    public var status: Int
+    public var code: String
+    public var message: String
+
+    public init(status: Int, code: String, message: String) {
+        self.status = status
+        self.code = code
+        self.message = message
+    }
+
+    /// The device token was refused: revoked, or its activation window passed. Set up again.
+    /// 401, or 429 `bad_token_blocked` (the server refusing this address's wrong tokens): either way the
+    /// token is not valid, and retrying won't change that.
+    public var isUnauthorized: Bool { status == 401 || code == "bad_token_blocked" }
+}
+
+public protocol HTTPTransport: Sendable {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+}
+
+public struct URLSessionTransport: HTTPTransport {
+    let session: URLSession
+    public init(session: URLSession = .shared) { self.session = session }
+
+    public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return (data, http)
+    }
+}
+
+// MARK: - Client
+
+/// The app's side of the API (device token). Everything content-bearing is
+/// sealed or opened here with the account key; the server sees ciphertext.
+public struct HeraldClient: Sendable {
+    public let server: URL
+    public let deviceId: UUID
+    let token: String
+    public let key: AccountKey
+    let transport: HTTPTransport
+
+    public init(server: URL, deviceId: UUID, token: String, key: AccountKey, transport: HTTPTransport = URLSessionTransport()) {
+        self.server = server
+        self.deviceId = deviceId
+        self.token = token
+        self.key = key
+        self.transport = transport
+    }
+
+    public init(_ link: SetupLink, transport: HTTPTransport = URLSessionTransport()) {
+        self.init(server: link.server, deviceId: link.deviceId, token: link.deviceToken, key: link.key, transport: transport)
+    }
+
+    // Device
+
+    /// The first call after scanning activates the device. Compare `account.keyFingerprint` with `key.fingerprint`.
+    public func me() async throws -> Me {
+        try await call("GET", "/v1/devices/me")
+    }
+
+    public func updateDevice(pushToken: String? = nil, pushEnvironment: PushEnvironment? = nil, timeZone: String? = nil, appVersion: String? = nil, name: String? = nil) async throws -> DeviceInfo {
+        var body: [String: String] = [:]
+        if let pushToken { body["push_token"] = pushToken }
+        if let pushEnvironment { body["push_env"] = pushEnvironment.rawValue }
+        if let timeZone { body["tz"] = timeZone }
+        if let appVersion { body["app_version"] = appVersion }
+        if let name { body["name"] = name }
+        struct R: Decodable { let device: DeviceInfo }
+        let r: R = try await call("PATCH", "/v1/devices/me", body: body)
+        return r.device
+    }
+
+    // Inbox
+
+    /// Open items plus those closed in the last 7 days; with `since`, everything changed after it (deletions too).
+    public func inbox(since: String? = nil) async throws -> Inbox {
+        var path = "/v1/inbox"
+        if let since, let q = since.addingPercentEncoding(withAllowedCharacters: .alphanumerics) { path += "?since=\(q)" }
+        return try await call("GET", path)
+    }
+
+    public func item(_ id: Int) async throws -> ServerItem {
+        struct R: Decodable { let item: ServerItem }
+        let r: R = try await call("GET", "/v1/inbox/\(id)")
+        return r.item
+    }
+
+    public func decrypt(_ item: ServerItem) -> DecryptedItem {
+        var out = DecryptedItem(server: item)
+        do {
+            if let env = item.envelope {
+                out.content = try key.open(ItemContent.self, from: env, role: .item, agent: item.agent, keyId: item.keyId)
+            }
+            if let env = item.answer?.envelope {
+                out.answer = try key.open(AnswerContent.self, from: env, role: .answer, agent: item.agent, keyId: item.keyId)
+            }
+            out.messages = (item.messages ?? []).map { m in
+                let text = try? key.openMessage(m.envelope, sender: m.sender, messageId: m.messageId, agent: item.agent, keyId: item.keyId).text
+                return DecryptedMessage(server: m, text: text)
+            }
+        } catch let e as HeraldCryptoError {
+            out.error = e
+        } catch {
+            out.error = .badPlaintext
+        }
+        return out
+    }
+
+    /// Open a push's preview (the notification extension's job).
+    public func openPreview(_ preview: String, agent: String, keyId: String) throws -> ItemPreview {
+        try key.open(ItemPreview.self, from: preview, role: .preview, agent: agent, keyId: keyId)
+    }
+
+    /// Fetch, decrypt and verify one of an item's images. Returns the PNG or JPEG bytes.
+    public func image(_ image: ItemImage, itemId: Int, agent: String, keyId: String) async throws -> Data {
+        struct R: Decodable { let envelope: String }
+        let r: R = try await call("GET", "/v1/inbox/\(itemId)/images/\(image.id)")
+        return try key.openImage(r.envelope, image: image, agent: agent, keyId: keyId)
+    }
+
+    // Acting
+
+    /// Answer what the human saw: `shownMac` and `shownRevision` come from the preview or item that was on screen,
+    /// never from a later fetch, so an answer to an old version is reported as stale.
+    /// Retrying with the same `answerId` is safe.
+    @discardableResult
+    public func answer(itemId: Int, agent: String, keyId: String, shownRevision: Int, shownMac: String,
+                       optionId: String? = nil, optionLabel: String? = nil, text: String? = nil,
+                       answerId: String = UUID().uuidString, at: Date = Date()) async throws -> ServerItem {
+        let content = AnswerContent(optionId: optionId, optionLabel: optionLabel, text: text, shownMac: shownMac,
+                                    deviceId: deviceId.uuidString.lowercased(), at: at)
+        let envelope = try key.seal(content, role: .answer, agent: agent, keyId: keyId)
+        struct Body: Encodable { let envelope: String; let answer_id: String; let shown_revision: Int }
+        struct R: Decodable { let item: ServerItem }
+        let r: R = try await call("POST", "/v1/inbox/\(itemId)/answer",
+                                  body: Body(envelope: envelope, answer_id: answerId, shown_revision: shownRevision))
+        return r.item
+    }
+
+    /// Write under an item: the human's side of its conversation. Retrying with the same `messageId` is safe.
+    @discardableResult
+    public func sendMessage(_ text: String, itemId: Int, agent: String, keyId: String,
+                            messageId: String = UUID().uuidString) async throws -> ServerItem {
+        let envelope = try key.sealMessage(text, sender: .human, messageId: messageId, agent: agent, keyId: keyId)
+        struct Body: Encodable { let envelope: String; let message_id: String }
+        struct R: Decodable { let item: ServerItem }
+        let r: R = try await call("POST", "/v1/inbox/\(itemId)/messages", body: Body(envelope: envelope, message_id: messageId))
+        return r.item
+    }
+
+    public enum Action: String, Sendable { case done, dismiss }
+
+    @discardableResult
+    public func act(_ action: Action, itemId: Int) async throws -> ServerItem {
+        struct R: Decodable { let item: ServerItem }
+        let r: R = try await call("POST", "/v1/inbox/\(itemId)/\(action.rawValue)", body: [String: String]())
+        return r.item
+    }
+
+    /// Takes back a done, dismiss or snooze from the last 10 minutes; the item is open again.
+    @discardableResult
+    public func undo(itemId: Int) async throws -> ServerItem {
+        struct R: Decodable { let item: ServerItem }
+        let r: R = try await call("POST", "/v1/inbox/\(itemId)/undo", body: [String: String]())
+        return r.item
+    }
+
+    /// `duration`: "30m", "2h", "1d".
+    @discardableResult
+    public func snooze(itemId: Int, for duration: String = "1h") async throws -> ServerItem {
+        struct R: Decodable { let item: ServerItem }
+        let r: R = try await call("POST", "/v1/inbox/\(itemId)/snooze", body: ["for": duration])
+        return r.item
+    }
+
+    // Plumbing
+
+    func call<T: Decodable>(_ method: String, _ path: String) async throws -> T {
+        try await send(method, path, body: nil)
+    }
+
+    func call<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B) async throws -> T {
+        try await send(method, path, body: try JSONEncoder().encode(body))
+    }
+
+    private static let retryable: Set<URLError.Code> = [.timedOut, .networkConnectionLost, .cannotConnectToHost]
+
+    private func send<T: Decodable>(_ method: String, _ path: String, body: Data?) async throws -> T {
+        guard let url = URL(string: path, relativeTo: server) else { throw URLError(.badURL) }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        req.timeoutInterval = method == "GET" ? 15 : 30
+        let data: Data, response: HTTPURLResponse
+        do {
+            (data, response) = try await transport.send(req)
+        } catch let e as URLError where method == "GET" && Self.retryable.contains(e.code) {
+            // After the app has been suspended, the pooled connection is often dead (a cellular NAT
+            // forgot it) and the first request hangs on it until it times out. A second attempt gets a
+            // fresh connection. Reads only: a write might have arrived.
+            (data, response) = try await transport.send(req)
+        }
+        guard (200 ..< 300).contains(response.statusCode) else {
+            let e = try? JSONDecoder().decode(ErrorBody.self, from: data)
+            throw APIError(status: response.statusCode, code: e?.error.code ?? "http_\(response.statusCode)",
+                           message: e?.error.message ?? HTTPURLResponse.localizedString(forStatusCode: response.statusCode))
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+}

@@ -1,0 +1,412 @@
+import Foundation
+import HeraldCore
+import UserNotifications
+
+@MainActor
+final class AppModel: ObservableObject {
+    static let shared = AppModel()
+
+    @Published var link: SetupLink? = SetupStore.load()
+    @Published var items: [DecryptedItem] = []
+    @Published var me: Me?
+    @Published var error: String?
+    @Published var loading = false
+    /// A refresh that failed while the list still shows what it had: said quietly in the title bar,
+    /// not as an error row that pushes the list down. Set only after a retry also failed.
+    @Published var staleSince: Date?
+    /// When the list last matched the server.
+    @Published var lastSynced: Date?
+    @Published var path: [Route] = [] // the inbox's navigation stack; a widget link sets it
+    /// Agent replies under closed items that haven't been opened here yet (kept on this device).
+    @Published private(set) var replies: ReplyTracker = AppModel.loadReplies()
+    /// The last done / dismiss / snooze, offered for undo in a toast for a few seconds.
+    @Published var undoOffer: UndoOffer?
+
+    struct UndoOffer: Identifiable {
+        let id = UUID()
+        let label: String
+        let before: ServerItem
+    }
+
+    var client: HeraldClient? { link.map { HeraldClient($0) } }
+
+    /// Open and due now: the inbox.
+    var openItems: [DecryptedItem] { items.filter { $0.server.state.isOpen && !$0.isOldKey && !Self.isLater($0) } }
+    /// Closed items with an agent reply not yet opened here: back at the top of the inbox until they are.
+    var replyItems: [DecryptedItem] {
+        items.filter { !$0.isOldKey && replies.hasUnread($0.server) }
+            .sorted { (ReplyTracker.latestAgentMessage($0.server) ?? 0) > (ReplyTracker.latestAgentMessage($1.server) ?? 0) }
+    }
+
+    /// The item is on screen in the foreground (the detail view calls this): its replies are read.
+    /// Never from a refresh: one in the background (a lock-screen action, a Mac with its window
+    /// closed) would mark a reply read that nobody saw.
+    func markRepliesSeen(_ itemId: Int) {
+        guard let item = items.first(where: { $0.id == itemId }), replies.hasUnread(item.server) else { return }
+        replies.markSeen(item.server)
+        saveReplies()
+    }
+
+    /// A reply's notification was acted on: what it showed is read, even if the app never opens it.
+    func markRepliesSeen(_ itemId: Int, messageId: Int?, deliveredAt date: Date) {
+        guard let item = items.first(where: { $0.id == itemId }) else { return }
+        replies.markSeen(item.server, messageId: messageId, deliveredAt: date)
+        saveReplies()
+    }
+
+    /// Open an item, for example from a tapped notification: pushed on top of whatever is open, so a
+    /// draft in another item survives. Nothing happens if the item isn't here (no blank screen) or
+    /// is already on top.
+    func open(itemId: Int) {
+        guard items.contains(where: { $0.id == itemId }) else { return }
+        if path.last != .item(itemId) { path.append(.item(itemId)) }
+        #if os(macOS)
+        showMainWindow?()
+        #endif
+    }
+
+    private static let repliesKey = "replies"
+    private static func loadReplies() -> ReplyTracker {
+        guard let data = UserDefaults.standard.data(forKey: repliesKey),
+              let tracker = try? JSONDecoder().decode(ReplyTracker.self, from: data) else { return ReplyTracker() }
+        return tracker
+    }
+    private func saveReplies() {
+        if let data = try? JSONEncoder().encode(replies) { UserDefaults.standard.set(data, forKey: Self.repliesKey) }
+    }
+
+    /// Open items sealed with the key that was replaced: unreadable here. Listed apart, to dismiss.
+    var oldKeyItems: [DecryptedItem] { items.filter { $0.server.state.isOpen && $0.isOldKey } }
+    /// Open but not yet due (scheduled, or snoozed): the Later list, soonest first.
+    var laterItems: [DecryptedItem] {
+        items.filter { $0.server.state.isOpen && !$0.isOldKey && Self.isLater($0) }
+            .sorted { (Self.laterDate($0) ?? .distantPast) < (Self.laterDate($1) ?? .distantPast) }
+    }
+
+    /// When an item comes back: the end of its snooze, or its notify_at.
+    static func laterDate(_ item: DecryptedItem) -> Date? {
+        if item.server.state == .snoozed, let until = HeraldDate.parse(item.server.snoozeUntil) { return until }
+        return HeraldDate.parse(item.server.notifyAt)
+    }
+
+    private static func isLater(_ item: DecryptedItem) -> Bool {
+        guard let at = laterDate(item) else { return false }
+        return at > Date()
+    }
+    var closedItems: [DecryptedItem] { items.filter { !$0.server.state.isOpen } }
+
+    static var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        return "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+    }
+
+    /// A pairing link waiting for the human to confirm it (security review M1).
+    @Published var pendingPairing: PairingRequest?
+
+    struct PairingRequest: Identifiable {
+        let id = UUID()
+        let text: String
+        let link: SetupLink
+        /// From Settings › Pair again: replaces the current pairing.
+        let replacing: Bool
+    }
+
+    /// The only server a release build pairs with without a warning.
+    static let expectedHost = "herald.computerthings.uk"
+
+    /// A setup link from the Camera app, a paste or Settings. Nothing changes until the human
+    /// confirms. Links that arrive from outside while this phone is set up are refused: one tap on
+    /// a hostile link must not move the app to someone else's server and key.
+    func requestPairing(_ text: String) {
+        pendingPairing = pairingRequest(text, replacing: false)
+        if pendingPairing == nil, link != nil, let error {
+            // A link from outside, while set up: say so in an alert, not a line that scrolls away.
+            refusedPairing = error
+            self.error = nil
+        }
+    }
+
+    /// Why a pairing link from outside was refused, for an alert.
+    @Published var refusedPairing: String?
+
+    /// Checks a link and wraps it for PairingConfirmView; nil (with `error` set) if it's refused.
+    func pairingRequest(_ text: String, replacing: Bool) -> PairingRequest? {
+        error = nil
+        do {
+            let link = try SetupLink(text)
+            if self.link != nil && !replacing {
+                error = "This phone is already set up. To switch, use Settings › Pair again."
+                return nil
+            }
+            return PairingRequest(text: text, link: link, replacing: replacing)
+        } catch {
+            self.error = describe(error)
+            return nil
+        }
+    }
+
+    /// Activate the device, check the key, store it. Only from a confirmed PairingRequest.
+    func setUp(_ text: String) async {
+        error = nil
+        do {
+            let link = try SetupLink(text)
+            let client = HeraldClient(link)
+            let me = try await client.me()
+            if let fp = me.account.keyFingerprint, fp != link.key.fingerprint {
+                error = "This key (\(link.key.fingerprint)) is not the account's (\(fp)). Make a new link with herald device add."
+                return
+            }
+            try SetupStore.save(text)
+            self.link = link
+            self.me = me
+            await requestNotifications()
+            await refresh()
+        } catch {
+            self.error = describe(error)
+        }
+    }
+
+    func refresh() async {
+        guard let client else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            if me == nil { me = try await client.me() }
+            let inbox = try await client.inbox()
+            items = inbox.items.filter { $0.state != .deleted }.map(client.decrypt).sorted(by: Self.order)
+            replies.update(with: items.map(\.server))
+            saveReplies()
+            lastSynced = Date()
+            staleSince = nil
+            HeraldWidgets.reloadAll()
+            try? await UNUserNotificationCenter.current().setBadgeCount(inbox.badge)
+            if let fp = inbox.keyFingerprint, fp != client.key.fingerprint {
+                error = "The account's key changed (now \(fp)). Set this phone up again with herald device add."
+            } else {
+                error = nil
+            }
+        } catch let e as APIError where e.isUnauthorized {
+            staleSince = nil
+            error = "This phone was removed from the account. Set it up again with herald device add."
+        } catch let e as URLError where e.code == .cancelled {
+            // Cancelled (the view went away mid-refresh): nothing failed, so say nothing.
+        } catch is URLError where lastSynced != nil {
+            // A network failure with a list already on screen: keep the list, say it quietly.
+            // Only network errors: a server error or a response we can't decode still shows.
+            staleSince = lastSynced
+        } catch {
+            staleSince = nil
+            self.error = describe(error)
+        }
+    }
+
+    private static func order(_ a: DecryptedItem, _ b: DecryptedItem) -> Bool {
+        let rank: [Priority: Int] = [.critical: 0, .high: 1, .normal: 2, .low: 3]
+        if rank[a.server.priority]! != rank[b.server.priority]! { return rank[a.server.priority]! < rank[b.server.priority]! }
+        return a.server.updatedAt > b.server.updatedAt
+    }
+
+    /// Returns whether it reached the server (`error` is set when it didn't).
+    @discardableResult
+    func answer(_ item: DecryptedItem, optionId: String? = nil, text: String? = nil) async -> Bool {
+        guard let client, let content = item.content else { return false }
+        do {
+            try await client.answer(itemId: item.server.id, agent: item.server.agent, keyId: item.server.keyId,
+                                    shownRevision: item.server.revision, shownMac: content.mac, optionId: optionId,
+                                    optionLabel: content.options?.first { $0.id == optionId }?.label, text: text)
+            await refresh()
+            return true
+        } catch {
+            self.error = describe(error)
+            return false
+        }
+    }
+
+    /// Write under an item. Returns false (and sets `error`) if it didn't reach the server, so the text can stay in the box.
+    func sendMessage(_ text: String, _ item: DecryptedItem) async -> Bool {
+        guard let client else { return false }
+        do {
+            try await client.sendMessage(text, itemId: item.server.id, agent: item.server.agent, keyId: item.server.keyId)
+            await refresh()
+            return true
+        } catch {
+            self.error = describe(error)
+            return false
+        }
+    }
+
+    /// Returns whether it reached the server (`error` is set when it didn't).
+    @discardableResult
+    func act(_ action: HeraldClient.Action, _ item: DecryptedItem) async -> Bool {
+        guard let client else { return false }
+        let undo = applyLocally(item) { $0.state = action == .done ? .done : .dismissed }
+        do {
+            try await client.act(action, itemId: item.server.id)
+            undoOffer = UndoOffer(label: action == .done ? "Marked done" : "Dismissed", before: item.server)
+            await refresh()
+            return true
+        } catch {
+            undo()
+            self.error = describe(error)
+            return false
+        }
+    }
+
+    /// Take back the action in `undoOffer`: open the item here at once, then on the server.
+    /// Only the state fields change, so a newer revision fetched meanwhile is kept.
+    func undoLast() async {
+        guard let offer = undoOffer, let client else { return }
+        undoOffer = nil
+        if let i = items.firstIndex(where: { $0.id == offer.before.id }) {
+            // The server reopens it, whatever it was before (even snoozed, then done).
+            items[i].server.state = .open
+            items[i].server.snoozeUntil = nil
+            items[i].server.closedAt = nil
+            updateBadge()
+        }
+        do {
+            try await client.undo(itemId: offer.before.id)
+        } catch {
+            self.error = describe(error)
+        }
+        await refresh()
+    }
+
+    /// Dismiss every item sealed with the old key, at once here, then on the server.
+    func dismissOldKeyItems() async {
+        guard let client else { return }
+        let ids = oldKeyItems.map(\.id)
+        for id in ids {
+            if let i = items.firstIndex(where: { $0.id == id }) { items[i].server.state = .dismissed }
+        }
+        updateBadge()
+        let failures = await withTaskGroup(of: Error?.self) { group in
+            for id in ids {
+                group.addTask {
+                    do { _ = try await client.act(.dismiss, itemId: id); return nil } catch { return error }
+                }
+            }
+            var failed: [Error] = []
+            for await e in group { if let e { failed.append(e) } }
+            return failed
+        }
+        if let first = failures.first { self.error = describe(first) }
+        await refresh()
+    }
+
+    /// Optimistic update: change the item here at once, so a swipe or a tap takes it off the list
+    /// without waiting for the server. Returns a closure that puts it back if the server says no.
+    private func applyLocally(_ item: DecryptedItem, _ change: (inout ServerItem) -> Void) -> () -> Void {
+        guard let i = items.firstIndex(where: { $0.id == item.id }) else { return {} }
+        let before = items[i]
+        change(&items[i].server)
+        updateBadge()
+        return { [weak self] in
+            guard let self, let j = self.items.firstIndex(where: { $0.id == item.id }) else { return }
+            self.items[j] = before
+            self.updateBadge()
+        }
+    }
+
+    /// What the server's badge would say: open items that are due.
+    /// What the badge counts, on the phone, the Dock and the Mac's menu bar: open, due, not snoozed.
+    var badgeItems: [DecryptedItem] { openItems.filter { $0.server.state == .open } }
+    var badgeCount: Int { badgeItems.count }
+
+    #if os(macOS)
+    /// Brings the Mac's window forward (set by the menu bar label, which is always on screen).
+    var showMainWindow: (() -> Void)?
+
+    /// A herald:// link, from wherever it came: an item to open, or a setup link to confirm.
+    func handle(_ url: URL) {
+        if let id = HeraldWidgets.itemId(from: url) {
+            path = [.item(id)]
+        } else {
+            requestPairing(url.absoluteString)
+        }
+        showMainWindow?()
+    }
+    #endif
+
+    private func updateBadge() {
+        let n = badgeCount
+        Task { try? await UNUserNotificationCenter.current().setBadgeCount(n) }
+    }
+
+    /// Decrypted image bytes, kept in memory only (never written to disk).
+    private var imageCache: [String: Data] = [:]
+
+    func imageData(_ image: ItemImage, of item: DecryptedItem) async -> Data? {
+        if let hit = imageCache[image.id] { return hit }
+        guard let client else { return nil }
+        do {
+            let data = try await client.image(image, itemId: item.server.id, agent: item.server.agent, keyId: item.server.keyId)
+            imageCache[image.id] = data
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    /// Returns whether it reached the server (`error` is set when it didn't).
+    @discardableResult
+    func snooze(_ item: DecryptedItem, for duration: String) async -> Bool {
+        guard let client else { return false }
+        let units: [Character: TimeInterval] = ["m": 60, "h": 3600, "d": 86400]
+        let seconds = (Double(duration.dropLast()) ?? 0) * (duration.last.flatMap { units[$0] } ?? 0)
+        let until = Date().addingTimeInterval(seconds).formatted(.iso8601)
+        let undo = applyLocally(item) { $0.state = .snoozed; $0.snoozeUntil = until }
+        do {
+            try await client.snooze(itemId: item.server.id, for: duration)
+            let words = ["30m": "30 minutes", "2h": "2 hours", "1d": "a day"]
+            undoOffer = UndoOffer(label: "Snoozed for \(words[duration] ?? duration)", before: item.server)
+            await refresh()
+            return true
+        } catch {
+            undo()
+            self.error = describe(error)
+            return false
+        }
+    }
+
+    func reset() {
+        SetupStore.delete()
+        link = nil
+        me = nil
+        items = []
+        error = nil
+        RemotePush.unregister()
+    }
+
+    // MARK: Push
+
+    func requestNotifications() async {
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])) ?? false
+        if granted { RemotePush.register() }
+    }
+
+    func didRegister(deviceToken: Data) async {
+        guard let client else { return }
+        let token = deviceToken.map { String(format: "%02x", $0) }.joined()
+        #if DEBUG
+        let env = PushEnvironment.sandbox
+        #else
+        let env = PushEnvironment.production // TestFlight and App Store builds
+        #endif
+        do {
+            _ = try await client.updateDevice(pushToken: token, pushEnvironment: env, timeZone: TimeZone.current.identifier,
+                                              appVersion: Self.appVersion)
+        } catch {
+            self.error = "Couldn't register for pushes: \(describe(error))"
+        }
+    }
+
+    func describe(_ error: Error) -> String {
+        switch error {
+        case let e as APIError: return "\(e.message) (\(e.code))"
+        case let e as SetupLink.ParseError: return "Not a valid Herald setup link (\(e))."
+        case let e as HeraldCryptoError: return "Encryption problem: \(e)"
+        default: return error.localizedDescription
+        }
+    }
+}

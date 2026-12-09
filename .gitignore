@@ -1,0 +1,15 @@
+node_modules/
+.env*
+*.p8
+*.token
+data/
+.DS_Store
+apple/HeraldCore/.build/
+apple/HeraldCore/.swiftpm/
+apple/Herald/Herald.xcodeproj/
+apple/Herald/App/Info.plist
+apple/Herald/App/Herald.entitlements
+apple/Herald/NotificationService/Info.plist
+apple/Herald/NotificationService/*.entitlements
+apple/Herald/Widget/Info.plist
+apple/Herald/Widget/*.entitlements

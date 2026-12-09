@@ -1,0 +1,24 @@
+name: HeraldCore (Linux)
+
+# The iOS app's shared core, tested on Linux with swift-crypto against the
+# vectors that cli/e2e.mjs produces. The app itself builds on macOS runners
+# (a later workflow).
+
+on:
+  push:
+    branches: [main]
+    paths: ["apple/HeraldCore/**", "cli/e2e.mjs", "scripts/test-vectors.mjs"]
+  pull_request:
+    paths: ["apple/HeraldCore/**", "cli/e2e.mjs", "scripts/test-vectors.mjs"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Test
+        working-directory: apple/HeraldCore
+        run: swift test

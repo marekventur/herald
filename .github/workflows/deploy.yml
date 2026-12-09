@@ -1,0 +1,45 @@
+name: Deploy to vps3
+
+# Every push to main deploys the server to production (herald.computerthings.uk).
+# Same shape as default-app: verify, then deploy.sh with the SSH_PRIVATE_KEY
+# secret (a restricted key in vps3 root's authorized_keys).
+
+on:
+  push:
+    branches: [main]
+    # The iOS app and the docs don't change the server: no deploy (and no restart) for those alone.
+    paths-ignore:
+      - "apple/**"
+      - "docs/**"
+      - "**.md"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Deploy
+        env:
+          SSH_PRIVATE_KEY_CONTENT: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$SSH_PRIVATE_KEY_CONTENT" ]]; then
+            echo "ERROR: SSH_PRIVATE_KEY secret is not set"
+            exit 1
+          fi
+          key_file="$RUNNER_TEMP/deploy-key"
+          printf '%s\n' "$SSH_PRIVATE_KEY_CONTENT" > "$key_file"
+          chmod 600 "$key_file"
+          ./deploy.sh "$key_file"   # runs verify.sh (npm ci, typecheck, tests) first

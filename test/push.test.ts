@@ -1,0 +1,273 @@
+import crypto from "node:crypto";
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import type { PushTarget } from "../src/push/transport.ts";
+import { harness, NOON, type Harness } from "./helpers.ts";
+import { isQuiet, releaseTime } from "../src/quiet.ts";
+import * as e2e from "../cli/e2e.mjs";
+
+let h: Harness;
+beforeEach(async () => (h = await harness()));
+afterEach(async () => h.close());
+
+const MIN = 60_000;
+const at = (s: string) => Date.parse(s);
+
+describe("quiet hours math", () => {
+  const q = { start: "22:30", end: "07:30", tz: "Europe/London" };
+  test("window across midnight", () => {
+    assert.equal(isQuiet(at("2026-12-07T23:00:00Z"), q), true);
+    assert.equal(isQuiet(at("2026-12-07T07:29:00Z"), q), true);
+    assert.equal(isQuiet(at("2026-12-07T07:30:00Z"), q), false);
+    assert.equal(isQuiet(at("2026-12-07T12:00:00Z"), q), false);
+  });
+  test("release time is the end of the window, in the account's time zone", () => {
+    assert.equal(releaseTime(at("2026-12-07T23:10:42Z"), q), at("2026-12-08T07:30:00Z"));
+    assert.equal(releaseTime(at("2026-07-01T02:00:00Z"), q), at("2026-07-01T06:30:00Z"));
+    assert.equal(releaseTime(at("2026-12-07T14:00:00Z"), { ...q, tz: "Asia/Tokyo" }), at("2026-12-07T22:30:00Z"));
+    assert.equal(releaseTime(at("2026-12-07T12:00:00Z"), q), at("2026-12-07T12:00:00Z"));
+  });
+});
+
+describe("push dispatch", () => {
+  test("payload: generic alert, encrypted preview for the extension, no plaintext; low priority sends nothing", async () => {
+    const { agent } = await h.setup({ agent: "trip-assistant" });
+    await h.post(agent, "fyi", { title: "Quiet note", priority: "low" });
+    await h.post(agent, "q", {
+      title: "Book the 09:00?",
+      body: "**Eurostar** [details](https://x.test)",
+      options: [{ id: "yes", label: "Book", recommended: true }, { id: "no", label: "Skip" }],
+      priority: "high",
+    });
+    await h.herald.flush();
+    assert.equal(h.push.sent.length, 1);
+    const { payload, target } = h.push.sent[0];
+    assert.equal(target.env, "sandbox");
+    const aps = payload.aps as any;
+    assert.deepEqual(aps.alert, { title: "trip-assistant", body: "New item" });
+    assert.equal(aps["mutable-content"], 1);
+    assert.equal(aps["interruption-level"], "time-sensitive");
+    assert.equal(aps.badge, 2, "low items still count");
+    assert.ok(!JSON.stringify(payload).includes("Eurostar"));
+    assert.ok(!JSON.stringify(payload).includes("Book"));
+    assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 4096);
+
+    // What the extension does with it.
+    const hp = payload.herald as any;
+    const preview = e2e.open(h.keys, e2e.aad.preview("trip-assistant", hp.key_id), hp.preview);
+    assert.equal(preview.title, "Book the 09:00?");
+    assert.equal(preview.excerpt, "Eurostar details");
+    assert.deepEqual(preview.options.map((o: any) => o.id), ["yes", "no"]);
+    assert.equal(hp.revision, 1);
+  });
+
+  test("quiet hours: normal is held and released (as a summary when several), high goes now", async () => {
+    const { agent } = await h.setup();
+    h.clock.t = at("2026-12-07T23:00:00Z");
+    await h.post(agent, "n1", { title: "one" });
+    await h.post(agent, "n2", { title: "two" });
+    await h.post(agent, "urgent", { title: "now", priority: "high" });
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, 1);
+    assert.equal((h.push.sent[0].payload.herald as any).key_id, h.keyId(agent.name, "urgent"));
+
+    h.clock.t = at("2026-12-08T07:29:00Z");
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, 1, "nothing dropped, nothing early");
+
+    h.clock.t = at("2026-12-08T07:30:05Z");
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, 2);
+    assert.match((h.push.sent[1].payload.aps as any).alert.body, /^2 items/);
+  });
+
+  test("a burst: the first item now, the rest as one summary when the window ends; high never waits", async () => {
+    const { agent } = await h.setup({ agent: "head-of-staff" });
+    const t0 = h.clock.t;
+    await h.post(agent, "a", { title: "first" });
+    await h.herald.flush();
+    assert.equal(h.push.sent.length, 1, "the first goes at once");
+
+    h.clock.t = t0 + 5_000;
+    await h.post(agent, "b", { title: "second" });
+    h.clock.t = t0 + 10_000;
+    await h.post(agent, "c", { title: "third", kind: "todo" });
+    await h.post(agent, "u", { title: "urgent", priority: "high" });
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, 2, "high goes at once, normal waits");
+    assert.equal((h.push.sent[1].payload.herald as any).key_id, h.keyId(agent.name, "u"));
+
+    h.clock.t = t0 + 89_000;
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, 2, "nothing early");
+
+    h.clock.t = t0 + 91_000;
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, 3);
+    const { payload } = h.push.sent[2];
+    const aps = payload.aps as any;
+    assert.deepEqual(aps.alert, { title: "head-of-staff", body: "2 new items" });
+    assert.equal(aps["mutable-content"], 1, "the extension fills in the titles");
+    assert.equal(aps["thread-id"], "agent.head-of-staff");
+    const items = (payload.herald as any).items;
+    assert.deepEqual(items.map((i: any) => i.key_id), [h.keyId(agent.name, "b"), h.keyId(agent.name, "c")]);
+    assert.ok(!JSON.stringify(payload).includes("second"), "no plaintext");
+
+    h.clock.t = t0 + 200_000;
+    await h.post(agent, "d", { title: "later" });
+    await h.herald.flush();
+    assert.equal(h.push.sent.length, 4, "a new burst starts at once");
+    assert.equal((h.push.sent[3].payload.herald as any).key_id, h.keyId(agent.name, "d"));
+  });
+
+  test("a burst of two: the second arrives as a normal item push, with its buttons", async () => {
+    const { agent } = await h.setup();
+    const t0 = h.clock.t;
+    await h.post(agent, "a", { title: "first" });
+    h.clock.t = t0 + 3_000;
+    await h.post(agent, "b", { title: "second", options: [{ id: "y", label: "Yes" }, { id: "n", label: "No" }] });
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, 1);
+    assert.equal((h.push.sent[0].payload.aps as any)["interruption-level"], "time-sensitive", "normal is time-sensitive");
+    h.clock.t = t0 + 95_000;
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, 2);
+    assert.equal((h.push.sent[1].payload.herald as any).key_id, h.keyId(agent.name, "b"));
+    assert.ok((h.push.sent[1].payload.herald as any).preview, "a single item keeps its encrypted preview");
+  });
+
+  test("a held push for an item closed overnight is not sent", async () => {
+    const { agent } = await h.setup();
+    h.clock.t = at("2026-12-07T23:00:00Z");
+    await h.post(agent, "n1", { title: "one", kind: "todo" });
+    await h.req("POST", `/v1/items/${h.keyId(agent.name, "n1")}/resolve`, agent.token, { state: "done" });
+    h.clock.t = at("2026-12-08T08:00:00Z");
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, 0);
+  });
+
+  test("notify_at defers the push; an update before then is pushed once, with the new version", async () => {
+    const { agent, device } = await h.setup();
+    const later = new Date(NOON + 30 * MIN).toISOString();
+    await h.post(agent, "rem", { title: "Call the bank", notify_at: later });
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, 0);
+    assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.badge, 0, "Later items don't count");
+    await h.post(agent, "rem", { title: "Call the bank before 5", notify_at: later });
+    h.clock.t = NOON + 31 * MIN;
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, 1);
+    const hp = h.push.sent[0].payload.herald as any;
+    assert.equal(hp.revision, 2);
+    assert.equal(e2e.open(h.keys, e2e.aad.preview(agent.name, hp.key_id), hp.preview).title, "Call the bank before 5");
+    assert.equal((h.push.sent[0].payload.aps as any).badge, 1, "counts once due");
+  });
+
+  test("items sealed with a replaced key don't count in the badge", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "a", { title: "one" });
+    await h.post(agent, "b", { title: "two" });
+    assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.badge, 2, "the current key's items count");
+    h.herald.setKeyFingerprint(1, e2e.deriveKeys(crypto.randomBytes(32)).fingerprint);
+    assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.badge, 0, "after a rotation they don't");
+  });
+
+  test("per-agent cap: list only", async () => {
+    const { agent, device } = await h.setup({ agent: "noisy" });
+    await h.req("PATCH", "/v1/settings/agents/noisy", device.token, { max_priority: "low" });
+    await h.post(agent, "x", { title: "x", priority: "high" });
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, 0);
+    assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.badge, 1);
+  });
+
+  test("snooze ends with a push; expiry closes the item and tells the agent", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "s", { title: "later", kind: "todo" });
+    await h.post(agent, "e", { title: "soon gone", expires: new Date(NOON + 10 * MIN).toISOString() });
+    await h.herald.tick();
+    const sent = h.push.sent.length;
+    const s = await h.phoneItem(device, agent.name, "s");
+    await h.req("POST", `/v1/inbox/${s.raw.id}/snooze`, device.token, { for: "1h" });
+
+    h.clock.t = NOON + 61 * MIN;
+    await h.herald.tick();
+    assert.equal(h.push.sent.length, sent + 1);
+    assert.equal((await h.req("GET", `/v1/items/${h.keyId(agent.name, "s")}`, agent.token)).body.item.state, "open");
+    assert.equal((await h.req("GET", `/v1/items/${h.keyId(agent.name, "e")}`, agent.token)).body.item.state, "expired");
+    const types = (await h.agentEvents(agent)).map((e) => e.type);
+    assert.deepEqual(types, ["snoozed", "expired"]);
+  });
+
+  test("a dead device token is cleared", async () => {
+    const { agent, device } = await h.setup();
+    h.push.send = async () => ({ ok: false, status: 410, reason: "Unregistered", dead: true });
+    await h.post(agent, "x", { title: "x" });
+    await h.herald.flush();
+    const d = h.herald.db.prepare("SELECT push_token FROM devices WHERE id = ?").get(device.id) as { push_token: string | null };
+    assert.equal(d.push_token, null);
+  });
+});
+
+describe("push failures", () => {
+  test("one failing device does not block another; it retries with backoff and eventually gives up", async () => {
+    const bad = await h.setup({ agent: "a" });
+    const good = await h.addPhone();
+    const delivered: string[] = [];
+    let attemptsOnBad = 0;
+    h.push.send = async (target: PushTarget) => {
+      if (target.token === bad.pushToken) {
+        attemptsOnBad++;
+        throw new Error("connect ETIMEDOUT");
+      }
+      delivered.push(target.token);
+      return { ok: true, status: 200, id: "x" };
+    };
+    await h.post(bad.agent, "x", { title: "x" });
+    await h.herald.flush();
+    assert.ok(delivered.includes(good.pushToken), "the healthy device got its push");
+    assert.equal(attemptsOnBad, 1);
+    await h.herald.tick();
+    assert.equal(attemptsOnBad, 1, "not retried before the backoff");
+    for (let i = 0; i < 20; i++) {
+      h.clock.t += 11 * MIN;
+      await h.herald.tick();
+    }
+    assert.equal(attemptsOnBad, 10);
+    const row = h.herald.db.prepare("SELECT cancelled_at, error FROM pushes WHERE device_id = ?").get(bad.device.id) as {
+      cancelled_at: number | null;
+      error: string;
+    };
+    assert.ok(row.cancelled_at);
+    assert.match(row.error, /gave up after 10 attempts/);
+  });
+
+  test("a 403 (credentials refused) holds pushes, surfaces in /healthz, and recovers", async () => {
+    const { agent } = await h.setup();
+    let refuse = true;
+    const sent: string[] = [];
+    h.push.send = async () => {
+      if (refuse) return { ok: false, status: 403, reason: "TopicDisallowed" };
+      sent.push("ok");
+      return { ok: true, status: 200 };
+    };
+    await h.post(agent, "x", { title: "x" });
+    await h.herald.flush();
+    let health = await fetch(`${h.base}/healthz`);
+    assert.equal(health.status, 503);
+    assert.equal((await health.json()).push_errors.sandbox.reason, "TopicDisallowed");
+    const p = h.herald.db.prepare("SELECT sent_at, cancelled_at FROM pushes").get() as { sent_at: number | null; cancelled_at: number | null };
+    assert.equal(p.sent_at, null, "not counted as sent");
+    assert.equal(p.cancelled_at, null, "not dropped");
+    for (let i = 0; i < 15; i++) {
+      h.clock.t += 11 * MIN;
+      await h.herald.tick();
+    }
+    refuse = false;
+    h.clock.t += 11 * MIN;
+    await h.herald.tick();
+    assert.equal(sent.length, 1);
+    health = await fetch(`${h.base}/healthz`);
+    assert.equal(health.status, 200);
+  });
+});

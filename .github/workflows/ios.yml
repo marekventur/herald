@@ -1,0 +1,115 @@
+name: iOS (TestFlight)
+
+# Generates the Xcode project (XcodeGen), archives and signs it manually
+# (Apple Distribution certificate + App Store profiles, from secrets), exports an
+# .ipa and uploads it to TestFlight with the App Store Connect API key.
+# Build number = this workflow's run number + 100 (the first 69 builds came from
+# an earlier repository, and TestFlight refuses a build number it has seen).
+
+on:
+  # A merge to main that changes the app builds it and uploads it to TestFlight. By hand too, and
+  # on a branch (`gh workflow run ios.yml --ref BRANCH`), which builds and exports but doesn't upload.
+  # A newer push replaces a build still waiting in the queue; a running one finishes.
+  push:
+    branches: [main]
+    paths: ["apple/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: ios
+  cancel-in-progress: false
+
+jobs:
+  testflight:
+    # GitHub's Xcode 27 image (macOS 27, arm64). macos-latest still has only Xcode 26, and App Store
+    # Connect emails ITMS-90725 on every upload built with an older SDK (refused from April 2027).
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Tools
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+
+      - name: Generate project
+        working-directory: apple/Herald
+        run: xcodegen
+
+      - name: Signing
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          DIST_P12: ${{ secrets.IOS_DIST_P12 }}
+          DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+          PROFILE_APP: ${{ secrets.IOS_PROFILE_APP }}
+          PROFILE_NSE: ${{ secrets.IOS_PROFILE_NSE }}
+          PROFILE_WIDGET: ${{ secrets.IOS_PROFILE_WIDGET }}
+        run: |
+          # API key, where altool looks for it.
+          mkdir -p ~/.appstoreconnect/private_keys
+          KEY=~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8
+          printf '%s\n' "$ASC_KEY_P8" > "$KEY"
+          chmod 600 "$KEY"
+          node scripts/asc-check.mjs "$KEY"
+
+          # Certificate into a throwaway keychain.
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          KCPASS=$(openssl rand -hex 16)
+          echo "$DIST_P12" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security create-keychain -p "$KCPASS" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KCPASS" "$KC"
+          security import "$RUNNER_TEMP/dist.p12" -P "$DIST_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KCPASS" "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$KC"
+          rm "$RUNNER_TEMP/dist.p12"
+
+          # Profiles, under their UUIDs where Xcode looks.
+          for p in "$PROFILE_APP" "$PROFILE_NSE" "$PROFILE_WIDGET"; do
+            echo "$p" | base64 --decode > "$RUNNER_TEMP/p.mobileprovision"
+            UUID=$(security cms -D -i "$RUNNER_TEMP/p.mobileprovision" | plutil -extract UUID raw -)
+            for d in ~/Library/MobileDevice/Provisioning\ Profiles ~/Library/Developer/Xcode/UserData/Provisioning\ Profiles; do
+              mkdir -p "$d"
+              cp "$RUNNER_TEMP/p.mobileprovision" "$d/$UUID.mobileprovision"
+            done
+            echo "profile $UUID"
+          done
+
+      - name: Archive
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project apple/Herald/Herald.xcodeproj -scheme Herald -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Herald.xcarchive" \
+            CURRENT_PROJECT_VERSION=$((${{ github.run_number }} + 100)) \
+            | tee "$RUNNER_TEMP/archive.log" | grep -E "error:|warning: .*(deprecated|Sendable)|\*\* ARCHIVE" || true
+          test -d "$RUNNER_TEMP/Herald.xcarchive"
+
+      - name: Export
+        run: |
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Herald.xcarchive" \
+            -exportOptionsPlist apple/Herald/ExportOptions.plist \
+            -exportPath "$RUNNER_TEMP/export"
+          ls -la "$RUNNER_TEMP/export"
+
+      - name: Upload to TestFlight
+        if: github.ref == 'refs/heads/main'
+        run: |
+          xcrun altool --upload-app -t ios -f "$RUNNER_TEMP/export/Herald.ipa" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: Logs on failure
+        if: failure()
+        run: tail -200 "$RUNNER_TEMP/archive.log" || true
+
+      - name: Clean up keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
