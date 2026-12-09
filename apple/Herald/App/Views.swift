@@ -1074,6 +1074,9 @@ enum NotificationSound: String, CaseIterable, Identifiable {
 private struct SoundsSection: View {
     @EnvironmentObject private var model: AppModel
     @State private var settings: SoundSettings?
+    /// What the server last said it holds (a load, or a save's response; saves run in order, so the
+    /// latest response is the server's state). The fallback when a save fails and so does the refetch.
+    @State private var confirmed: SoundSettings?
     @State private var failed = false
     @State private var player: AVAudioPlayer?
     /// The newest save per field ("sound", "urgent_sound"), until it settles: the next save waits for it,
@@ -1124,13 +1127,12 @@ private struct SoundsSection: View {
     }
 
     /// Shows the pick at once, then saves it. Saves for a field run one after another, so the server
-    /// applies picks in the order they were made and the newest settles last; only the newest may
-    /// change what's shown. If it fails, nothing older is still in flight, so the field shows what the
-    /// server actually has; if that can't be fetched either, it goes back to what was shown before
-    /// the pick, so it never shows an unsaved sound.
+    /// applies picks in the order they were made and the newest settles last; a save that a newer pick
+    /// has replaced by its turn is skipped. Only the newest may change what's shown. If it fails,
+    /// nothing older is still in flight, so the field shows what the server actually has; if that
+    /// can't be fetched either, the last value the server confirmed, so it never shows an unsaved sound.
     private func pick(_ value: String, field: String) {
         guard let client = model.client, var shown = settings else { return }
-        let before = get(field, shown)
         set(field, value, in: &shown)
         settings = shown
         let n = (generation[field] ?? 0) + 1
@@ -1138,9 +1140,12 @@ private struct SoundsSection: View {
         let previous = saving[field]
         saving[field] = Task {
             await previous?.value
+            // Replaced while it waited: the newer pick's save sends the value that matters.
+            guard generation[field] == n else { return }
             do {
                 let saved = try await field == "sound"
                     ? client.updateSounds(sound: value) : client.updateSounds(urgentSound: value)
+                confirmed = saved
                 guard generation[field] == n, var now = settings else { return }
                 saving[field] = nil
                 set(field, get(field, saved), in: &now)
@@ -1149,8 +1154,8 @@ private struct SoundsSection: View {
                 guard generation[field] == n else { return }
                 saving[field] = nil
                 model.error = "Couldn't save the sound: \(error.localizedDescription)"
-                if await !load(), generation[field] == n, var now = settings {
-                    set(field, before, in: &now)
+                if await !load(), generation[field] == n, var now = settings, let confirmed {
+                    set(field, get(field, confirmed), in: &now)
                     settings = now
                 }
             }
@@ -1163,6 +1168,7 @@ private struct SoundsSection: View {
         guard let client = model.client else { return false }
         do {
             let server = try await client.soundSettings()
+            confirmed = server
             guard var now = settings else { settings = server; return true }
             // A field whose save is still in flight keeps the pick on screen; its save will settle it.
             for field in ["sound", "urgent_sound"] where saving[field] == nil {
