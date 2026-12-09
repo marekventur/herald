@@ -42,10 +42,29 @@ final class AppModel: ObservableObject {
     /// Never from a refresh: one in the background (a lock-screen action, a Mac with its window
     /// closed) would mark a reply read that nobody saw.
     func markRepliesSeen(_ itemId: Int) {
+        acknowledgeIfCritical(itemId)
         guard let item = items.first(where: { $0.id == itemId }), replies.hasUnread(item.server) else { return }
         replies.markSeen(item.server)
         saveReplies()
     }
+
+    /// An open critical item on screen: tell the server, so its alert stops repeating. Once per item
+    /// version (an update, re-alert or snooze ending changes `updatedAt`; `seen` itself doesn't), not on
+    /// every refresh. Best effort: a failure
+    /// is forgotten so the next appearance retries, and an older server just repeats for its hour.
+    private func acknowledgeIfCritical(_ itemId: Int) {
+        guard let item = items.first(where: { $0.id == itemId }), item.server.priority == .critical,
+              item.server.state == .open, let client else { return }
+        let mark = "\(itemId)/\(item.server.updatedAt)"
+        guard !acknowledged.contains(mark) else { return }
+        acknowledged.insert(mark)
+        Task {
+            do { try await client.markSeen(itemId: itemId) } catch { acknowledged.remove(mark) }
+        }
+    }
+
+    /// "itemId/updatedAt" pairs already acknowledged in this run of the app.
+    private var acknowledged: Set<String> = []
 
     /// A reply's notification was acted on: what it showed is read, even if the app never opens it.
     func markRepliesSeen(_ itemId: Int, messageId: Int?, deliveredAt date: Date) {

@@ -555,6 +555,8 @@ struct ItemDetailView: View {
             // Replies count as read only while this is really on screen.
             .onAppear { if scenePhase == .active { model.markRepliesSeen(itemId) } }
             .onChange(of: item.messages.count) { if scenePhase == .active { model.markRepliesSeen(itemId) } }
+            // A re-alert of the item already on screen: seen again (acknowledges a critical repeat).
+            .onChange(of: item.server.updatedAt) { if scenePhase == .active { model.markRepliesSeen(itemId) } }
             .onChange(of: scenePhase) { _, phase in if phase == .active { model.markRepliesSeen(itemId) } }
             .safeAreaInset(edge: .bottom) { bottomPanel(item) }
             .environment(\.openURL, SafeLink.action)

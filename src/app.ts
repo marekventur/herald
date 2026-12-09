@@ -300,6 +300,9 @@ export function createApp(herald: Herald, opts: { bodyDeadlineMs?: number } = {}
   device.post("/inbox/:id/messages", (req, res) => {
     res.json({ item: herald.deviceMessage(deviceOf(req), Number(req.params.id), req.body ?? {}) });
   });
+  device.post("/inbox/:id/seen", (req, res) => {
+    res.json(herald.seen(deviceOf(req), Number(req.params.id)));
+  });
   device.post("/inbox/:id/undo", (req, res) => {
     res.json({ item: herald.undo(deviceOf(req), Number(req.params.id)) });
   });
