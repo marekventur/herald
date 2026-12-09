@@ -91,6 +91,10 @@ jobs:
             CURRENT_PROJECT_VERSION=$((${{ github.run_number }} + 100)) \
             | tee "$RUNNER_TEMP/archive.log" | grep -E "error:|warning: .*(deprecated|Sendable)|\*\* ARCHIVE" || true
           test -d "$RUNNER_TEMP/Herald.xcarchive"
+          # Notification sounds must be in the app bundle, or iOS/macOS falls back to the default sound.
+          for n in chime ping bell pulse alert; do
+            test -f "$RUNNER_TEMP/Herald.xcarchive/Products/Applications/Herald.app/$n.caf" || { echo "missing $n.caf"; exit 1; }
+          done
 
       - name: Export
         run: |

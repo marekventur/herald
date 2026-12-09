@@ -130,6 +130,18 @@ public struct Me: Codable, Equatable, Sendable {
     public var account: AccountInfo
 }
 
+/// The account's notification sounds (`GET/PATCH /v1/settings`). Values: "default" (the system's),
+/// "none", or a sound bundled with the app (`<name>.caf`).
+public struct SoundSettings: Codable, Equatable, Sendable {
+    public var sound: String
+    public var urgentSound: String
+
+    enum CodingKeys: String, CodingKey {
+        case sound
+        case urgentSound = "urgent_sound"
+    }
+}
+
 public enum PushEnvironment: String, Codable, Sendable {
     case sandbox, production
 }
@@ -237,6 +249,19 @@ public struct HeraldClient: Sendable {
         struct R: Decodable { let device: DeviceInfo }
         let r: R = try await call("PATCH", "/v1/devices/me", body: body)
         return r.device
+    }
+
+    // Settings
+
+    public func soundSettings() async throws -> SoundSettings {
+        try await call("GET", "/v1/settings")
+    }
+
+    public func updateSounds(sound: String? = nil, urgentSound: String? = nil) async throws -> SoundSettings {
+        var body: [String: String] = [:]
+        if let sound { body["sound"] = sound }
+        if let urgentSound { body["urgent_sound"] = urgentSound }
+        return try await call("PATCH", "/v1/settings", body: body)
     }
 
     // Inbox

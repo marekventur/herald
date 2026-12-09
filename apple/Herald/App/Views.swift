@@ -1,3 +1,4 @@
+import AVFoundation
 import HeraldCore
 import SwiftUI
 
@@ -850,6 +851,7 @@ struct SettingsView: View {
                         Text("Compare the fingerprint with `herald key show` on your computer. If they differ, this phone can't read your items.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    SoundsSection()
                 }
                 if model.link != nil {
                     Section {
@@ -884,6 +886,124 @@ struct SettingsView: View {
                 Text("To stop the server sending to it too, run herald device revoke on your computer.")
             }
         }
+    }
+}
+
+/// The sounds bundled with the app (App/Sounds, made by apple/sounds/make.py), plus the system's
+/// own and silence. The raw values are what the server stores; it refuses anything else.
+enum NotificationSound: String, CaseIterable, Identifiable {
+    case system = "default", none, chime, ping, bell, pulse, alert
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: "Default"
+        case .none: "None"
+        default: rawValue.capitalized
+        }
+    }
+
+    var fileURL: URL? {
+        switch self {
+        case .system, .none: nil
+        default: Bundle.main.url(forResource: rawValue, withExtension: "caf")
+        }
+    }
+}
+
+/// Settings → Sounds: one sound for normal items, replies and summaries, another for high and
+/// critical items. Stored on the server, so it applies to every device. Picking one plays it.
+private struct SoundsSection: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var settings: SoundSettings?
+    @State private var failed = false
+    @State private var player: AVAudioPlayer?
+    /// The save in flight per field ("sound", "urgent_sound"): a newer pick cancels it, so the latest wins.
+    @State private var saving: [String: Task<Void, Never>] = [:]
+    /// Counts picks per field, so an older save's result (or failure) never overwrites a newer pick.
+    @State private var generation: [String: Int] = [:]
+
+    var body: some View {
+        Section {
+            if let settings {
+                picker("Normal", value: settings.sound, field: "sound")
+                picker("Urgent", value: settings.urgentSound, field: "urgent_sound")
+            } else if failed {
+                Text("Couldn't load the sound settings.").foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+        } header: {
+            Text("Sounds")
+        } footer: {
+            Text("Urgent is for high and critical items; Normal for the rest, replies and summaries. Low items are silent. "
+                 + "Applies to all your devices.")
+        }
+        .task { await load() }
+    }
+
+    private func picker(_ title: String, value: String, field: String) -> some View {
+        Picker(title, selection: Binding(
+            get: { value },
+            set: { new in
+                play(NotificationSound(rawValue: new))
+                pick(new, field: field)
+            }
+        )) {
+            ForEach(NotificationSound.allCases) { Text($0.label).tag($0.rawValue) }
+            // A value this app doesn't know (a newer server's sound): shown as itself, not as Default.
+            if NotificationSound(rawValue: value) == nil { Text(value).tag(value) }
+        }
+    }
+
+    private func set(_ field: String, _ value: String, in s: inout SoundSettings) {
+        if field == "sound" { s.sound = value } else { s.urgentSound = value }
+    }
+
+    private func get(_ field: String, _ s: SoundSettings) -> String {
+        field == "sound" ? s.sound : s.urgentSound
+    }
+
+    /// Shows the pick at once, then saves it. Only the newest pick per field may change what's
+    /// shown afterwards: an older save that finishes (or fails) late is ignored.
+    private func pick(_ value: String, field: String) {
+        guard let client = model.client, var shown = settings else { return }
+        let confirmed = get(field, shown)
+        set(field, value, in: &shown)
+        settings = shown
+        let n = (generation[field] ?? 0) + 1
+        generation[field] = n
+        saving[field]?.cancel()
+        saving[field] = Task {
+            do {
+                let saved = try await field == "sound"
+                    ? client.updateSounds(sound: value) : client.updateSounds(urgentSound: value)
+                guard generation[field] == n, var now = settings else { return }
+                set(field, get(field, saved), in: &now)
+                settings = now
+            } catch {
+                guard generation[field] == n, !Task.isCancelled, var now = settings else { return }
+                set(field, confirmed, in: &now)
+                settings = now
+                model.error = "Couldn't save the sound: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func load() async {
+        guard let client = model.client else { return }
+        do {
+            settings = try await client.soundSettings()
+        } catch {
+            failed = true
+        }
+    }
+
+    private func play(_ sound: NotificationSound?) {
+        guard let url = sound?.fileURL else { player?.stop(); return }
+        player = try? AVAudioPlayer(contentsOf: url)
+        player?.play()
     }
 }
 

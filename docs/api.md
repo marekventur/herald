@@ -285,7 +285,7 @@ add` prints. No device registration endpoint is open to the internet.
 | `POST /v1/inbox/:id/done` / `dismiss` | idempotent |
 | `POST /v1/inbox/:id/snooze` | `{for: "30m"\|"2h"\|"1d"}` or `{until: iso}`; default 1 h. When it ends, the item reopens and pushes again. |
 | `POST /v1/inbox/:id/undo` | reopens an item the human marked done, dismissed or snoozed in the last 10 minutes, with no push; the agent gets an `undone` event. 409 `cannot_undo` (answered, expired, closed by the agent, deleted) or `undo_expired`. Idempotent. |
-| `GET /v1/settings` / `PATCH /v1/settings` | `{quiet_start: "22:30", quiet_end: "07:30", tz, tz_follows_device}`; `null` start/end disables quiet hours |
+| `GET /v1/settings` / `PATCH /v1/settings` | `{quiet_start: "22:30", quiet_end: "07:30", tz, tz_follows_device, sound, urgent_sound}`; `null` start/end disables quiet hours. `urgent_sound` for whatever is pushed at high or critical (an item, a reply under such an item, a summary that holds one; after the per-agent caps) and `sound` for the rest are `default` (the system sound), `none`, or one of the app's bundled sounds: `chime`, `ping`, `bell`, `pulse`, `alert`. Low items are always silent. |
 | `PATCH /v1/settings/agents/:name` | `{max_priority: low\|normal\|high\|critical\|null}`. `"low"` = list only. |
 
 ### Pushes
