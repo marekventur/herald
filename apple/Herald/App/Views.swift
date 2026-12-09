@@ -67,6 +67,7 @@ struct PhoneSetupView: View {
 struct MacSetupView: View {
     @EnvironmentObject private var model: AppModel
     @State private var copied = false
+    @State private var copiedReset: Task<Void, Never>?
 
     static let command = "herald device add \"My Mac\" --show-link"
 
@@ -147,9 +148,10 @@ struct MacSetupView: View {
             Button {
                 Clipboard.copy(Self.command)
                 copied = true
-                Task {
+                copiedReset?.cancel()
+                copiedReset = Task {
                     try? await Task.sleep(for: .seconds(2))
-                    copied = false
+                    if !Task.isCancelled { copied = false }
                 }
             } label: {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
@@ -282,7 +284,7 @@ struct InboxView: View {
                     } header: {
                         Text("Sealed with your old key")
                     } footer: {
-                        Text("These came before the account key was changed, so this phone can't read them. "
+                        Text("These came before the account key was changed, so this \(ThisDevice.noun) can't read them. "
                              + "If they still matter, their agent sends them again as new items.")
                     }
                 }
@@ -597,7 +599,7 @@ struct ItemDetailView: View {
             }
             if let error = item.error {
                 Label(item.isOldKey
-                      ? "Sealed with the account key you replaced, so this phone can't read it. Dismiss it; if it still matters, its agent sends it again."
+                      ? "Sealed with the account key you replaced, so this \(ThisDevice.noun) can't read it. Dismiss it; if it still matters, its agent sends it again."
                       : "Can't decrypt: \(String(describing: error))",
                       systemImage: "lock.trianglebadge.exclamationmark")
                     .font(.footnote)
@@ -998,10 +1000,10 @@ struct SettingsView: View {
                         LabeledContent("Server", value: link.server.host ?? link.server.absoluteString)
                         LabeledContent("Key fingerprint", value: link.key.fingerprint)
                             .font(.system(.body, design: .monospaced))
-                        if let device = model.me?.device { LabeledContent("This phone", value: device.name) }
+                        if let device = model.me?.device { LabeledContent("This \(ThisDevice.noun)", value: device.name) }
                     }
                     Section {
-                        Text("Compare the fingerprint with `herald key show` on your computer. If they differ, this phone can't read your items.")
+                        Text("Compare the fingerprint with `herald key show` on your computer. If they differ, this \(ThisDevice.noun) can't read your items.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     SoundsSection()
@@ -1013,7 +1015,7 @@ struct SettingsView: View {
                         }
                     } footer: {
                         Text("Copy a new link from `herald device add`, then tap this. You'll see the server and key "
-                             + "before anything changes. Links opened from elsewhere are refused while this phone is set up.")
+                             + "before anything changes. Links opened from elsewhere are refused while this \(ThisDevice.noun) is set up.")
                     }
                     if let error = model.error {
                         Section { Text(error).foregroundStyle(.red) }
@@ -1023,14 +1025,14 @@ struct SettingsView: View {
                     LabeledContent("Version", value: AppModel.appVersion)
                 }
                 Section {
-                    Button("Remove from this phone", role: .destructive) { confirmReset = true }
+                    Button("Remove from this \(ThisDevice.noun)", role: .destructive) { confirmReset = true }
                 }
             }
             .navigationTitle("Settings")
             .toolbar { Button("Done") { dismiss() } }
             // Its own sheet: the app's root one can't show over this one.
             .sheet(item: $repair) { request in PairingConfirmView(request: request) }
-            .confirmationDialog("Remove the key and token from this phone?", isPresented: $confirmReset, titleVisibility: .visible) {
+            .confirmationDialog("Remove the key and token from this \(ThisDevice.noun)?", isPresented: $confirmReset, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) {
                     model.reset()
                     dismiss()
@@ -1327,11 +1329,11 @@ struct PairingConfirmView: View {
                 }
                 if request.replacing {
                     Section {
-                        Text("This phone will then show that server's inbox instead of the current one.")
+                        Text("This \(ThisDevice.noun) will then show that server's inbox instead of the current one.")
                     }
                 }
             }
-            .navigationTitle(request.replacing ? "Pair again?" : "Pair this phone?")
+            .navigationTitle(request.replacing ? "Pair again?" : "Pair this \(ThisDevice.noun)?")
             .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

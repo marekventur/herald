@@ -143,3 +143,12 @@ extension Color {
         #endif
     }
 }
+
+/// What to call the device the app runs on, in user-facing text: "this phone" or "this Mac".
+enum ThisDevice {
+    #if os(macOS)
+    static let noun = "Mac"
+    #else
+    static let noun = "phone"
+    #endif
+}
