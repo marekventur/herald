@@ -154,7 +154,7 @@ final class AppModel: ObservableObject {
         do {
             let link = try SetupLink(text)
             if self.link != nil && !replacing {
-                error = "This phone is already set up. To switch, use Settings › Pair again."
+                error = "This \(ThisDevice.noun) is already set up. To switch, use Settings › Pair again."
                 return nil
             }
             return PairingRequest(text: text, link: link, replacing: replacing)
@@ -200,13 +200,13 @@ final class AppModel: ObservableObject {
             HeraldWidgets.reloadAll()
             try? await UNUserNotificationCenter.current().setBadgeCount(inbox.badge)
             if let fp = inbox.keyFingerprint, fp != client.key.fingerprint {
-                error = "The account's key changed (now \(fp)). Set this phone up again with herald device add."
+                error = "The account's key changed (now \(fp)). Set this \(ThisDevice.noun) up again with herald device add."
             } else {
                 error = nil
             }
         } catch let e as APIError where e.isUnauthorized {
             staleSince = nil
-            error = "This phone was removed from the account. Set it up again with herald device add."
+            error = "This \(ThisDevice.noun) was removed from the account. Set it up again with herald device add."
         } catch let e as URLError where e.code == .cancelled {
             // Cancelled (the view went away mid-refresh): nothing failed, so say nothing.
         } catch is URLError where lastSynced != nil {
