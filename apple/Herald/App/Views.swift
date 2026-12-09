@@ -986,7 +986,18 @@ struct ItemDetailView: View {
         model.drafts[itemId]?.answer = ""
         #endif
         let ok = await send()
-        if !ok, text.isEmpty { text = typed }
+        if !ok, !typed.isEmpty {
+            if text.isEmpty { text = typed }
+            #if os(macOS)
+            // The view may already be gone (another item selected while the send was slow): keep the
+            // text in its draft, so it's there when the item is selected again.
+            var draft = model.drafts[itemId] ?? AppModel.Draft(answer: "", message: "")
+            if draft.answer.isEmpty {
+                draft.answer = typed
+                model.drafts[itemId] = draft
+            }
+            #endif
+        }
         return ok
     }
 
