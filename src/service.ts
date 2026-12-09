@@ -29,7 +29,7 @@ import {
   type State,
 } from "./model.ts";
 import { isValidHHMM, isValidTimeZone, releaseTime, type QuietHours } from "./quiet.ts";
-import { itemPayload, messagePayload, summaryPayload, type ApnsPayload } from "./push/payload.ts";
+import { itemPayload, messagePayload, summaryPayload, SOUNDS, type ApnsPayload, type Sound, type SoundChoice } from "./push/payload.ts";
 import type { PushTransport } from "./push/transport.ts";
 
 // ---------- row types ----------
@@ -42,6 +42,8 @@ interface AccountRow {
   tz: string;
   tz_follows_device: number;
   key_fingerprint: string | null;
+  sound: Sound;
+  urgent_sound: Sound;
 }
 
 export interface AgentRow {
@@ -1295,6 +1297,8 @@ export class Herald {
       quiet_end: a.quiet_end,
       tz: a.tz,
       tz_follows_device: a.tz_follows_device === 1,
+      sound: a.sound,
+      urgent_sound: a.urgent_sound,
       agents: this.listAgents(accountId),
     };
   }
@@ -1320,6 +1324,14 @@ export class Herald {
       sets.push("tz_follows_device = ?");
       params.push(input.tz_follows_device ? 1 : 0);
     }
+    for (const f of ["sound", "urgent_sound"] as const) {
+      if (input[f] === undefined) continue;
+      if (!(SOUNDS as readonly unknown[]).includes(input[f])) {
+        throw new HttpError(400, "invalid", `${f} must be one of ${SOUNDS.join(", ")}`);
+      }
+      sets.push(`${f} = ?`);
+      params.push(input[f]);
+    }
     if (sets.length) this.db.prepare(`UPDATE accounts SET ${sets.join(", ")} WHERE id = ?`).run(...params, accountId);
     return this.settings(accountId);
   }
@@ -1338,6 +1350,11 @@ export class Herald {
   // ======================================================================
   // Push scheduling
   // ======================================================================
+
+  private sounds(accountId: number): SoundChoice {
+    const a = this.db.prepare(`SELECT sound, urgent_sound FROM accounts WHERE id = ?`).get(accountId) as AccountRow;
+    return { normal: a.sound, urgent: a.urgent_sound };
+  }
 
   private quiet(accountId: number): QuietHours {
     const a = this.db.prepare(`SELECT quiet_start, quiet_end, tz FROM accounts WHERE id = ?`).get(accountId) as AccountRow;
@@ -1569,6 +1586,7 @@ export class Herald {
       if (live.length === 0) continue;
 
       const badge = this.badge(device.account_id);
+      const sounds = this.sounds(device.account_id);
       const target = { token: device.push_token, env: device.push_env ?? "production" } as const;
       const held = live.filter((l) => l.push.held !== 0);
 
@@ -1577,7 +1595,7 @@ export class Herald {
       if (held.length > 1) {
         const quiet = held.some((l) => l.push.held === HELD_QUIET);
         const items = held.map((l) => ({ id: l.item.id, agent: l.item.agent_name, key_id: l.item.key_id }));
-        batches.push({ pushes: held.map((l) => l.push), payload: summaryPayload(items, badge, { quiet }), collapseId: `summary-${device.id}` });
+        batches.push({ pushes: held.map((l) => l.push), payload: summaryPayload(items, badge, { quiet }, sounds), collapseId: `summary-${device.id}` });
       }
       for (const l of live) {
         if (held.length > 1 && l.push.held !== 0) continue;
@@ -1585,7 +1603,7 @@ export class Herald {
         if (l.push.reason === "message") {
           batches.push({
             pushes: [l.push],
-            payload: messagePayload({ id: it.id, key_id: it.key_id, agent: it.agent_name }, badge, l.push.message_row_id ?? null),
+            payload: messagePayload({ id: it.id, key_id: it.key_id, agent: it.agent_name }, badge, l.push.message_row_id ?? null, sounds),
             collapseId: `message-${it.id}`,
           });
           continue;
@@ -1594,7 +1612,8 @@ export class Herald {
           pushes: [l.push],
           payload: itemPayload(
             { id: it.id, key_id: it.key_id, agent: it.agent_name, priority: it.priority, revision: it.revision, preview: it.preview },
-            badge
+            badge,
+            sounds
           ),
           collapseId: `item-${it.id}`,
         });

@@ -181,6 +181,39 @@ describe("push dispatch", () => {
     assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.badge, 1);
   });
 
+  test("sounds: the account's choice for normal, another for urgent; low stays silent; bad values refused", async () => {
+    const { agent, device } = await h.setup();
+    const before = (await h.req("GET", "/v1/settings", device.token)).body;
+    assert.equal(before.sound, "default");
+    assert.equal(before.urgent_sound, "default");
+
+    const r = await h.req("PATCH", "/v1/settings", device.token, { sound: "chime", urgent_sound: "alert" });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.sound, "chime");
+    assert.equal(r.body.urgent_sound, "alert");
+    for (const bad of ["siren", "", null, 3, "../x"]) {
+      assert.equal((await h.req("PATCH", "/v1/settings", device.token, { sound: bad })).status, 400, String(bad));
+    }
+
+    await h.post(agent, "n", { title: "normal", priority: "normal" });
+    await h.herald.flush();
+    await h.post(agent, "u", { title: "urgent", priority: "high" });
+    await h.herald.flush();
+    await h.post(agent, "l", { title: "low", priority: "low" });
+    await h.herald.flush();
+    assert.deepEqual(h.push.sent.map((p) => (p.payload.aps as any).sound), ["chime.caf", "alert.caf"]);
+
+    h.clock.t += 61 * MIN; // past the agent's push budget window
+    await h.req("PATCH", "/v1/settings", device.token, { sound: "none", urgent_sound: "default" });
+    await h.post(agent, "n2", { title: "normal again", priority: "normal" });
+    await h.herald.flush();
+    await h.post(agent, "u2", { title: "urgent again", priority: "high" });
+    await h.herald.flush();
+    const last = h.push.sent.slice(-2).map((p) => p.payload.aps as any);
+    assert.equal(last[0].sound, undefined, "none: no sound");
+    assert.equal(last[1].sound, "default");
+  });
+
   test("snooze ends with a push; expiry closes the item and tells the agent", async () => {
     const { agent, device } = await h.setup();
     await h.post(agent, "s", { title: "later", kind: "todo" });

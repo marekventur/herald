@@ -198,6 +198,13 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE pushes ADD COLUMN message_row_id INTEGER;
   `,
+  // 2026-12-09: notification sounds, per account. "default" is iOS's own sound, "none" is silent, any
+  // other value is one of the app's bundled sounds (SOUNDS in push/payload.ts). `sound` is for normal
+  // items, replies and summaries; `urgent_sound` for high and critical items. Low items stay silent.
+  `
+  ALTER TABLE accounts ADD COLUMN sound TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE accounts ADD COLUMN urgent_sound TEXT NOT NULL DEFAULT 'default';
+  `,
 ];
 
 /** `upTo` is for tests that need a database as an older version left it. */

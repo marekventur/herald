@@ -1,3 +1,4 @@
+import AVFoundation
 import HeraldCore
 import SwiftUI
 
@@ -850,6 +851,7 @@ struct SettingsView: View {
                         Text("Compare the fingerprint with `herald key show` on your computer. If they differ, this phone can't read your items.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    SoundsSection()
                 }
                 if model.link != nil {
                     Section {
@@ -884,6 +886,97 @@ struct SettingsView: View {
                 Text("To stop the server sending to it too, run herald device revoke on your computer.")
             }
         }
+    }
+}
+
+/// The sounds bundled with the app (App/Sounds, made by apple/sounds/make.py), plus the system's
+/// own and silence. The raw values are what the server stores; it refuses anything else.
+enum NotificationSound: String, CaseIterable, Identifiable {
+    case system = "default", none, chime, ping, bell, pulse, alert
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: "Default"
+        case .none: "None"
+        default: rawValue.capitalized
+        }
+    }
+
+    var fileURL: URL? {
+        switch self {
+        case .system, .none: nil
+        default: Bundle.main.url(forResource: rawValue, withExtension: "caf")
+        }
+    }
+}
+
+/// Settings → Sounds: one sound for normal items, replies and summaries, another for high and
+/// critical items. Stored on the server, so it applies to every device. Picking one plays it.
+private struct SoundsSection: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var settings: SoundSettings?
+    @State private var failed = false
+    @State private var player: AVAudioPlayer?
+
+    var body: some View {
+        Section {
+            if let settings {
+                picker("Normal", value: settings.sound) { await save(sound: $0) }
+                picker("Urgent", value: settings.urgentSound) { await save(urgentSound: $0) }
+            } else if failed {
+                Text("Couldn't load the sound settings.").foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+        } header: {
+            Text("Sounds")
+        } footer: {
+            Text("Urgent is for high and critical items; Normal for the rest, replies and summaries. Low items are silent. "
+                 + "Applies to all your devices.")
+        }
+        .task { await load() }
+    }
+
+    private func picker(_ title: String, value: String, save: @escaping (String) async -> Void) -> some View {
+        Picker(title, selection: Binding(
+            get: { NotificationSound(rawValue: value) ?? .system },
+            set: { new in
+                play(new)
+                Task { await save(new.rawValue) }
+            }
+        )) {
+            ForEach(NotificationSound.allCases) { Text($0.label).tag($0) }
+        }
+    }
+
+    private func load() async {
+        guard let client = model.client else { return }
+        do {
+            settings = try await client.soundSettings()
+        } catch {
+            failed = true
+        }
+    }
+
+    private func save(sound: String? = nil, urgentSound: String? = nil) async {
+        guard let client = model.client else { return }
+        let before = settings
+        if let sound { settings?.sound = sound }
+        if let urgentSound { settings?.urgentSound = urgentSound }
+        do {
+            settings = try await client.updateSounds(sound: sound, urgentSound: urgentSound)
+        } catch {
+            settings = before
+            model.error = "Couldn't save the sound: \(error.localizedDescription)"
+        }
+    }
+
+    private func play(_ sound: NotificationSound) {
+        guard let url = sound.fileURL else { player?.stop(); return }
+        player = try? AVAudioPlayer(contentsOf: url)
+        player?.play()
     }
 }
 
