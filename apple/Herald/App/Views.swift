@@ -917,6 +917,11 @@ enum NotificationSound: String, CaseIterable, Identifiable {
 private struct SoundsSection: View {
     @EnvironmentObject private var model: AppModel
     @State private var settings: SoundSettings?
+    /// What the server last confirmed (load or a successful save): a failed save goes back to this,
+    /// never to another pick that was still in flight.
+    @State private var confirmed: SoundSettings?
+    /// The pick each field's `confirmed` value came from, so an older save finishing late can't replace it.
+    @State private var confirmedGeneration: [String: Int] = [:]
     @State private var failed = false
     @State private var player: AVAudioPlayer?
     /// The save in flight per field ("sound", "urgent_sound"): a newer pick cancels it, so the latest wins.
@@ -969,7 +974,6 @@ private struct SoundsSection: View {
     /// shown afterwards: an older save that finishes (or fails) late is ignored.
     private func pick(_ value: String, field: String) {
         guard let client = model.client, var shown = settings else { return }
-        let confirmed = get(field, shown)
         set(field, value, in: &shown)
         settings = shown
         let n = (generation[field] ?? 0) + 1
@@ -979,12 +983,17 @@ private struct SoundsSection: View {
             do {
                 let saved = try await field == "sound"
                     ? client.updateSounds(sound: value) : client.updateSounds(urgentSound: value)
+                if var c = confirmed, n > (confirmedGeneration[field] ?? 0) {
+                    set(field, get(field, saved), in: &c)
+                    confirmed = c
+                    confirmedGeneration[field] = n
+                }
                 guard generation[field] == n, var now = settings else { return }
                 set(field, get(field, saved), in: &now)
                 settings = now
             } catch {
-                guard generation[field] == n, !Task.isCancelled, var now = settings else { return }
-                set(field, confirmed, in: &now)
+                guard generation[field] == n, !Task.isCancelled, var now = settings, let confirmed else { return }
+                set(field, get(field, confirmed), in: &now)
                 settings = now
                 model.error = "Couldn't save the sound: \(error.localizedDescription)"
             }
@@ -994,7 +1003,9 @@ private struct SoundsSection: View {
     private func load() async {
         guard let client = model.client else { return }
         do {
-            settings = try await client.soundSettings()
+            let loaded = try await client.soundSettings()
+            settings = loaded
+            confirmed = loaded
         } catch {
             failed = true
         }
