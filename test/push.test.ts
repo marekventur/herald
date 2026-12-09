@@ -224,6 +224,8 @@ describe("push dispatch", () => {
       assert.ok(n >= 18 && n <= 21, `about 20 alerts in the hour, got ${n}`);
       await minutes(30);
       assert.equal(h.push.sent.length, n, "none after the hour");
+      const row = h.herald.db.prepare(`SELECT repeat_from FROM items`).get() as { repeat_from: number | null };
+      assert.equal(row.repeat_from, null, "and the alert is forgotten");
     });
 
     test("snoozing or dismissing stops it; a plain GET (as the notification extension does) doesn't", async () => {
@@ -305,6 +307,30 @@ describe("push dispatch", () => {
       await h.post(agent, "later", { title: "Rotate keys (updated)", priority: "critical", notify_at: new Date(h.clock.t + 10 * MIN).toISOString() });
       await minutes(30);
       assert.equal(h.push.sent.length, 1, "alerts once at notify_at, no repeats");
+    });
+
+    test("an update raising the item to critical alerts and starts repeating", async () => {
+      const { agent } = await critical();
+      await h.post(agent, "disk", { title: "Disk at 80%", priority: "high" });
+      await h.herald.tick();
+      await minutes(10);
+      assert.equal(h.push.sent.length, 1, "high: once");
+      await h.post(agent, "disk", { title: "Disk at 99%", priority: "critical" });
+      await h.herald.tick();
+      assert.equal(h.push.sent.length, 2, "escalation alerts");
+      await minutes(3);
+      assert.equal(h.push.sent.length, 3, "and repeats");
+    });
+
+    test("an update that leaves it critical doesn't restart a seen alert", async () => {
+      const { agent, device } = await critical();
+      await h.post(agent, "fire", { title: "Prod is down", priority: "critical" });
+      await h.herald.tick();
+      const { raw } = await h.phoneItem(device, agent.name, "fire");
+      await h.req("POST", `/v1/inbox/${raw.id}/seen`, device.token);
+      await h.post(agent, "fire", { title: "Prod is down (details)", priority: "critical" });
+      await minutes(10);
+      assert.equal(h.push.sent.length, 1);
     });
 
     test("lowering the cap mid-alert ends the repeats", async () => {

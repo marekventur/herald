@@ -311,7 +311,8 @@ everything above `low`, including agent messages and burst summaries; only the q
 agent) alerts again every 3 minutes, for up to an hour after its alert started, like a pager. Anything the human
 does with the item ends it: opening it in the app (`POST /v1/inbox/:id/seen`), answering, a message, done,
 dismiss, snooze or undo. So does the item closing, or the agent's cap dropping below `critical`. A re-alert
-(`--realert`, a reopen, a snooze ending) starts a new hour. Replies under the item alert once, as always.
+(`--realert`, a reopen, a snooze ending, or an update that raises the item to critical) starts a new hour. Replies under the item alert once, as always. Repeats skip quiet hours, batching and the push budget, as critical
+always does; the 3 minutes and the hour bound them.
 
 **Bursts are batched.** The first `normal` push to a device goes out at once. Further `normal` pushes to it within
 the next 90 seconds are held and sent when that window ends. `high`/`critical` never wait, and an item with a future

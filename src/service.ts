@@ -771,8 +771,14 @@ export class Herald {
       // A push not yet delivered (held, or notify_at in the future) is
       // rescheduled against the new content; payloads are built at send time.
       const pending = this.cancelPending(row.id);
+      // Raised to critical (after the caps) on an open item: that is a new alert, and it starts repeating.
+      const escalated =
+        state === "open" &&
+        this.effectivePriority({ priority: existing.priority }, agent) !== "critical" &&
+        this.effectivePriority({ priority: row.priority }, agent) === "critical";
       if (closed) this.enqueue(row, agent, "reopen");
       else if (input.realert && state === "open") this.enqueue(row, agent, "realert");
+      else if (escalated) this.enqueue(row, agent, "escalated");
       // Re-queued, not a new alert: a critical alert keeps its hour, and one the human has seen stays seen.
       else if (pending > 0 && state === "open") this.enqueue(row, agent, "new", null, { keepRepeat: true });
 
@@ -1507,6 +1513,10 @@ export class Herald {
    * still queued, and only while the agent may still send critical (a cap lowered since ends it).
    */
   private queueRepeats(now: number) {
+    // An alert whose hour is up, or whose item is no longer open, is over: forget it.
+    this.db
+      .prepare(`UPDATE items SET repeat_from = NULL WHERE repeat_from IS NOT NULL AND (state != 'open' OR repeat_from + ? <= ?)`)
+      .run(REPEAT_FOR, now);
     const due = this.db
       .prepare(
         `SELECT i.* FROM items i
@@ -1528,6 +1538,9 @@ export class Herald {
         `INSERT INTO pushes (account_id, item_id, device_id, reason, scheduled_for, held, priority, created_at)
          VALUES (?, ?, ?, 'repeat', ?, 0, 'critical', ?)`
       );
+      // Straight in, with held = 0: repeats skip quiet hours, burst batching and the agent's push budget on
+      // purpose. Critical already bypasses all three (it needs the admin's opt-in), and a pager that waits
+      // for the morning is no pager. REPEAT_EVERY and REPEAT_FOR bound them instead.
       for (const d of devices) insert.run(row.account_id, row.id, d.id, now, now);
     }
   }
