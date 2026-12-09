@@ -1,8 +1,23 @@
 import AVFoundation
 import HeraldCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
+/// The first-run screen. The phone scans a QR code; the Mac has no camera, so it gets its own.
 struct SetupView: View {
+    var body: some View {
+        #if os(macOS)
+        MacSetupView()
+        #else
+        PhoneSetupView()
+        #endif
+    }
+}
+
+#if os(iOS)
+struct PhoneSetupView: View {
     @EnvironmentObject private var model: AppModel
     @State private var pasted = ""
 
@@ -42,6 +57,144 @@ struct SetupView: View {
         }
     }
 }
+#endif
+
+#if os(macOS)
+/// Setting up the Mac. No camera, so no QR code: `--show-link` makes the CLI print the setup link,
+/// and the user either clicks it in the terminal or copies it and pastes it here. Clicking works over
+/// SSH too: the terminal on this Mac is what follows the link, and the herald:// scheme opens Herald.
+/// Either way the link goes through `requestPairing`, so the confirmation sheet comes first.
+struct MacSetupView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var copied = false
+
+    static let command = "herald device add \"My Mac\" --show-link"
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 28) {
+                    header
+                    VStack(alignment: .leading, spacing: 20) {
+                        step(1, "On the computer where your agents run, open a terminal and run:") {
+                            commandBox
+                        }
+                        step(2, "It prints a setup link. Click it to open it in Herald, or copy it and paste it here.") {
+                            pasteButton
+                        }
+                    }
+                    if let error = model.error {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    Divider()
+                    security
+                }
+                .frame(maxWidth: 420)
+                .padding(32)
+                .frame(maxWidth: .infinity, minHeight: geo.size.height)
+            }
+        }
+    }
+
+    private var header: some View {
+        VStack(spacing: 10) {
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 80, height: 80)
+                .accessibilityHidden(true)
+            Text("Set up Herald on this Mac")
+                .font(.title2.weight(.semibold))
+                .multilineTextAlignment(.center)
+            Text("Your agents' questions, to-dos and notices, here and in the menu bar.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func step<Content: View>(_ n: Int, _ text: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text("\(n)")
+                .font(.callout.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.accentColor))
+                .accessibilityLabel("Step \(n)")
+            VStack(alignment: .leading, spacing: 10) {
+                Text(text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 1)
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var commandBox: some View {
+        HStack(spacing: 8) {
+            Text(Self.command)
+                .font(.system(.callout, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                Clipboard.copy(Self.command)
+                copied = true
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    copied = false
+                }
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .frame(width: 16)
+            }
+            .buttonStyle(.borderless)
+            .help("Copy command")
+            .accessibilityLabel(copied ? "Copied" : "Copy command")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.bubbleBackground))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.1)))
+    }
+
+    /// One action: read the clipboard and validate it. A wrong or empty clipboard says why below.
+    private var pasteButton: some View {
+        Button {
+            let text = Clipboard.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if text.isEmpty {
+                model.error = "The clipboard is empty. Copy the herald://pair link from the terminal first."
+            } else {
+                model.requestPairing(text)
+            }
+        } label: {
+            Label("Paste Setup Link", systemImage: "doc.on.clipboard")
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .keyboardShortcut(.defaultAction)
+    }
+
+    private var security: some View {
+        Label {
+            Text("End-to-end encrypted: the server only relays ciphertext. The setup link carries your account key, so treat it like a password.")
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "lock.fill")
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+#endif
 
 /// Where the inbox's navigation stack can go.
 enum Route: Hashable {
