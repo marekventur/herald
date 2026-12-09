@@ -198,6 +198,12 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE pushes ADD COLUMN message_row_id INTEGER;
   `,
+  // 2026-12-09: a critical item re-alerts until the human acknowledges it, like a pager. `repeat_from`
+  // is when the current alert started (set when a push is queued at critical, cleared by anything the
+  // human does with the item, including just opening it); repeats stop REPEAT_FOR after it.
+  `
+  ALTER TABLE items ADD COLUMN repeat_from INTEGER;
+  `,
 ];
 
 /** `upTo` is for tests that need a database as an older version left it. */

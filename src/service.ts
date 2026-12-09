@@ -91,6 +91,7 @@ interface ItemRow {
   closed_at: number | null;
   closed_by: string | null;
   content_deleted_at: number | null;
+  repeat_from: number | null;
 }
 
 interface EventRow {
@@ -151,6 +152,10 @@ export const UNDO_WINDOW_MS = 10 * 60_000;
 const WAIT_MAX_MS = 120_000;
 const DEVICE_PENDING_MS = 10 * 60_000;
 const HOUR = 3_600_000;
+/** A critical item re-alerts this often until acknowledged... */
+export const REPEAT_EVERY = 3 * 60_000;
+/** ...for at most this long after its alert started. */
+export const REPEAT_FOR = HOUR;
 const DAY = 86_400_000;
 
 /** Retention (docs/self-hosting.md). The server is a relay, not an archive. */
@@ -631,6 +636,7 @@ export class Herald {
     const now = this.now();
     const row = this.db.transaction(() => {
       const row = this.deviceItem(device, id);
+      this.acknowledge(row.id);
       if (!this.checkMessage(row, messageId, "human")) return row;
       const eventId = this.insertEvent(row, "message", "human", { device_id: device.id, answer_id: messageId, envelope: env });
       this.db
@@ -1172,6 +1178,7 @@ export class Herald {
     const now = this.now();
     const row = this.db.transaction(() => {
       const row = this.deviceItem(device, id);
+      this.acknowledge(row.id);
       if (row.state === "answered") {
         // Idempotent retry of the same answer (lock-screen actions can repeat).
         const last = this.db
@@ -1206,10 +1213,25 @@ export class Herald {
   }
 
   /** done / dismiss / snooze from a device. Idempotent when repeated. */
+  /**
+   * The human has seen the item (opened it, or tapped its notification): a critical item stops
+   * re-alerting. Changes nothing else; idempotent.
+   */
+  seen(device: DeviceRow, id: number) {
+    const row = this.deviceItem(device, id);
+    this.acknowledge(row.id);
+    return { ok: true };
+  }
+
+  private acknowledge(itemId: number) {
+    this.db.prepare(`UPDATE items SET repeat_from = NULL WHERE id = ? AND repeat_from IS NOT NULL`).run(itemId);
+  }
+
   act(device: DeviceRow, id: number, action: "done" | "dismiss" | "snooze", input: Record<string, unknown>) {
     const now = this.now();
     const row = this.db.transaction(() => {
       const row = this.deviceItem(device, id);
+      this.acknowledge(row.id);
       const target: State = action === "done" ? "done" : action === "dismiss" ? "dismissed" : "snoozed";
 
       if (action === "snooze") {
@@ -1255,6 +1277,7 @@ export class Herald {
     const now = this.now();
     const row = this.db.transaction(() => {
       const row = this.deviceItem(device, id);
+      this.acknowledge(row.id);
       if (row.state === "open") return row; // idempotent
       const human = row.state === "snoozed" || (row.closed_by ?? "").startsWith("device:");
       if (!["done", "dismissed", "snoozed"].includes(row.state) || !human || row.envelope === null) {
@@ -1358,9 +1381,14 @@ export class Herald {
     const isMessage = reason === "message";
     const base: Priority = isMessage && item.priority === "low" ? "normal" : item.priority;
     const priority = this.effectivePriority({ priority: base }, agent);
-    if (priority === "low") return;
     const now = this.now();
     const wanted = Math.max(now, item.notify_at ?? 0);
+    // An alert at critical repeats until acknowledged (see tick); any other alert ends a repeat.
+    // Replies don't start one: they alert once.
+    if (!isMessage) {
+      this.db.prepare(`UPDATE items SET repeat_from = ? WHERE id = ?`).run(priority === "critical" ? wanted : null, item.id);
+    }
+    if (priority === "low") return;
     const scheduled = PRIORITY_RANK[priority] >= PRIORITY_RANK.high ? wanted : releaseTime(wanted, this.quiet(item.account_id));
     const devices = this.db
       .prepare(`SELECT id FROM devices WHERE account_id = ? AND status = 'active' AND push_token IS NOT NULL`)
@@ -1442,9 +1470,41 @@ export class Herald {
         .prepare(`SELECT * FROM items WHERE state IN ('open', 'snoozed') AND expires_at <= ?`)
         .all(now) as ItemRow[];
       for (const row of expire) this.expireItem(row, now);
+      this.queueRepeats(now);
     })();
     if (now - this.lastRetention >= HOUR) this.applyRetention();
     await this.flush();
+  }
+
+  /**
+   * Critical items not yet acknowledged alert again, REPEAT_EVERY after the last alert was sent, until
+   * REPEAT_FOR after the alert started. Only once an alert has actually gone out, never while one is
+   * still queued, and only while the agent may still send critical (a cap lowered since ends it).
+   */
+  private queueRepeats(now: number) {
+    const due = this.db
+      .prepare(
+        `SELECT i.* FROM items i
+          WHERE i.state = 'open' AND i.repeat_from IS NOT NULL AND i.repeat_from <= ? AND ? < i.repeat_from + ?
+            AND NOT EXISTS (SELECT 1 FROM pushes p WHERE p.item_id = i.id AND p.sent_at IS NULL AND p.cancelled_at IS NULL)
+            AND (SELECT MAX(p.sent_at) FROM pushes p WHERE p.item_id = i.id AND p.reason != 'message' AND p.sent_at >= i.repeat_from) <= ?`
+      )
+      .all(now, now, REPEAT_FOR, now - REPEAT_EVERY) as ItemRow[];
+    for (const row of due) {
+      const agent = this.db.prepare(`SELECT * FROM agents WHERE id = ?`).get(row.agent_id) as AgentRow;
+      if (this.effectivePriority({ priority: row.priority }, agent) !== "critical") {
+        this.acknowledge(row.id);
+        continue;
+      }
+      const devices = this.db
+        .prepare(`SELECT id FROM devices WHERE account_id = ? AND status = 'active' AND push_token IS NOT NULL`)
+        .all(row.account_id) as { id: string }[];
+      const insert = this.db.prepare(
+        `INSERT INTO pushes (account_id, item_id, device_id, reason, scheduled_for, held, priority, created_at)
+         VALUES (?, ?, ?, 'repeat', ?, 0, 'critical', ?)`
+      );
+      for (const d of devices) insert.run(row.account_id, row.id, d.id, now, now);
+    }
   }
 
   /** Real deletes, per the retention table. Returns what it did, for logs and tests. */

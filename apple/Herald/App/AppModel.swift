@@ -42,9 +42,18 @@ final class AppModel: ObservableObject {
     /// Never from a refresh: one in the background (a lock-screen action, a Mac with its window
     /// closed) would mark a reply read that nobody saw.
     func markRepliesSeen(_ itemId: Int) {
+        acknowledgeIfCritical(itemId)
         guard let item = items.first(where: { $0.id == itemId }), replies.hasUnread(item.server) else { return }
         replies.markSeen(item.server)
         saveReplies()
+    }
+
+    /// An open critical item on screen: tell the server, so its alert stops repeating. Best effort; an
+    /// older server without the endpoint just keeps repeating for its hour.
+    private func acknowledgeIfCritical(_ itemId: Int) {
+        guard let item = items.first(where: { $0.id == itemId }), item.server.priority == .critical,
+              item.server.state.isOpen, let client else { return }
+        Task { try? await client.markSeen(itemId: itemId) }
     }
 
     /// A reply's notification was acted on: what it showed is read, even if the app never opens it.
