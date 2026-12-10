@@ -188,6 +188,9 @@ final class AppModel: ObservableObject {
     }
     private func saveReplies() {
         if let data = try? JSONEncoder().encode(replies) { UserDefaults.standard.set(data, forKey: Self.repliesKey) }
+        // The widget counts unread replies too: give it the same read state, and redraw it.
+        SharedReplies.save(replies)
+        HeraldWidgets.reloadAll()
     }
 
     /// Open items sealed with the key that was replaced: unreadable here. Listed apart, to dismiss.
@@ -513,6 +516,7 @@ final class AppModel: ObservableObject {
         link = nil
         me = nil
         items = []
+        SharedReplies.delete()
         #if os(macOS)
         drafts = [:]
         selection = nil
