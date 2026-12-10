@@ -655,7 +655,8 @@ export class Herald {
         )
         .run(row.id, device.id, messageId, env, eventId, now);
       this.resize(row.id);
-      this.db.prepare(`UPDATE items SET updated_at = ? WHERE id = ?`).run(now, row.id);
+      // The human's own action: they've seen the item, so its notifications go on their other devices.
+      this.db.prepare(`UPDATE items SET updated_at = ?, seen_at = ? WHERE id = ?`).run(now, now, row.id);
       return this.rowById(row.id);
     })();
     return this.itemJson(row);
@@ -1223,8 +1224,10 @@ export class Herald {
       const shown = Number.isInteger(parsed) && Number(parsed) >= 1 ? Math.min(Number(parsed), row.revision) : 1;
 
       this.db
-        .prepare(`UPDATE items SET state = 'answered', closed_at = ?, closed_by = ?, updated_at = ?, snooze_until = NULL WHERE id = ?`)
-        .run(now, `device:${device.id}`, now, row.id);
+        .prepare(
+          `UPDATE items SET state = 'answered', closed_at = ?, closed_by = ?, updated_at = ?, seen_at = ?, snooze_until = NULL WHERE id = ?`
+        )
+        .run(now, `device:${device.id}`, now, now, row.id);
       this.insertEvent(row, "answered", "human", {
         device_id: device.id,
         shown_revision: shown,
@@ -1285,7 +1288,9 @@ export class Herald {
         if (row.state !== "open" && row.state !== "snoozed") {
           throw new HttpError(409, "item_closed", `item is already ${row.state}`, { state: row.state });
         }
-        this.db.prepare(`UPDATE items SET state = 'snoozed', snooze_until = ?, updated_at = ? WHERE id = ?`).run(until, now, row.id);
+        this.db
+          .prepare(`UPDATE items SET state = 'snoozed', snooze_until = ?, updated_at = ?, seen_at = ? WHERE id = ?`)
+          .run(until, now, now, row.id);
         this.insertEvent(row, "snoozed", "human", { device_id: device.id, until });
         this.cancelPending(row.id);
         return this.rowById(row.id);
@@ -1296,8 +1301,10 @@ export class Herald {
         throw new HttpError(409, "item_closed", `item is already ${row.state}`, { state: row.state });
       }
       this.db
-        .prepare(`UPDATE items SET state = ?, closed_at = ?, closed_by = ?, updated_at = ?, snooze_until = NULL WHERE id = ?`)
-        .run(target, now, `device:${device.id}`, now, row.id);
+        .prepare(
+          `UPDATE items SET state = ?, closed_at = ?, closed_by = ?, updated_at = ?, seen_at = ?, snooze_until = NULL WHERE id = ?`
+        )
+        .run(target, now, `device:${device.id}`, now, now, row.id);
       this.insertEvent(row, target, "human", { device_id: device.id });
       this.cancelPending(row.id);
       return this.rowById(row.id);
@@ -1337,8 +1344,10 @@ export class Herald {
         throw new HttpError(409, "undo_expired", "too late to undo; it was more than 10 minutes ago");
       }
       this.db
-        .prepare(`UPDATE items SET state = 'open', closed_at = NULL, closed_by = NULL, snooze_until = NULL, updated_at = ? WHERE id = ?`)
-        .run(now, row.id);
+        .prepare(
+          `UPDATE items SET state = 'open', closed_at = NULL, closed_by = NULL, snooze_until = NULL, updated_at = ?, seen_at = ? WHERE id = ?`
+        )
+        .run(now, now, row.id);
       this.insertEvent(row, "undone", "human", { device_id: device.id });
       return this.rowById(row.id);
     })();
@@ -1532,8 +1541,12 @@ export class Herald {
       this.queueRepeats(now);
     })();
     if (now - this.lastRetention >= HOUR) this.applyRetention();
-    await this.flush();
-    await this.pokeWidgets(now);
+    try {
+      await this.flush();
+    } finally {
+      // A failed alert flush must not also stop the widgets from hearing about the change.
+      await this.pokeWidgets(now);
+    }
   }
 
   /** Per device: widget pushes APNs refused as a bad token in a row (see sendWidgetPush). */

@@ -622,3 +622,45 @@ describe("seen, stale view", () => {
     assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.items[0].seen_at, null);
   });
 });
+
+describe("seen, the human's own actions", () => {
+  test("an action or an undo from a device marks the item seen as it now is", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "q", { title: "Look" });
+    const { id } = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
+    const seenNow = async () => {
+      const item = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
+      assert.ok(item.seen_at, "seen_at set");
+      assert.ok(Date.parse(item.seen_at) >= Date.parse(item.updated_at), "seen at or after the last change");
+    };
+    h.clock.t += 60_000;
+    assert.equal((await h.req("POST", `/v1/inbox/${id}/snooze`, device.token, { for: "2h" })).status, 200);
+    await seenNow();
+    h.clock.t += 60_000;
+    assert.equal((await h.req("POST", `/v1/inbox/${id}/undo`, device.token, {})).status, 200);
+    await seenNow();
+    h.clock.t += 60_000;
+    assert.equal((await h.req("POST", `/v1/inbox/${id}/done`, device.token, {})).status, 200);
+    await seenNow();
+  });
+});
+
+describe("widget pushes, failed flush", () => {
+  test("the widgets still hear of a change when the alert flush throws", async () => {
+    const { agent, device } = await h.setup();
+    assert.equal((await h.req("PATCH", "/v1/devices/me", device.token, { widget_token: "cd".repeat(32) })).status, 200);
+    await h.herald.tick();
+    await h.post(agent, "fyi", { title: "Quiet note", priority: "low" });
+    const herald = h.herald as unknown as { flush: () => Promise<void> };
+    const flush = herald.flush;
+    herald.flush = async () => {
+      throw new Error("flush broke");
+    };
+    try {
+      await assert.rejects(h.herald.tick(), /flush broke/);
+    } finally {
+      herald.flush = flush;
+    }
+    assert.equal(h.push.sent.filter((s) => s.headers.kind === "widgets").length, 1);
+  });
+});
