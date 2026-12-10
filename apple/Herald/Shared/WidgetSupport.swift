@@ -23,11 +23,18 @@ enum HeraldWidgets {
         _ = try? await HeraldClient(link).updateDevice(widgetToken: hex)
     }
 
-    /// The app's side: the current token if a widget is placed.
+    /// The app's side: the current token if a widget is placed, none if none is. If either lookup
+    /// fails it sends nothing: clearing the token on a failed lookup would leave a placed widget
+    /// without pushes, stale again.
     @available(iOS 26.0, macOS 26.0, *)
     static func syncPushToken() async {
-        let placed = ((try? await WidgetCenter.shared.currentConfigurations()) ?? []).contains { $0.kind == kind }
-        await sendPushToken(placed ? WidgetCenter.shared.currentPushInfo?.token : nil)
+        guard let configurations = try? await WidgetCenter.shared.currentConfigurations() else { return }
+        guard configurations.contains(where: { $0.kind == kind }) else {
+            await sendPushToken(nil)
+            return
+        }
+        guard let token = WidgetCenter.shared.currentPushInfo?.token else { return }
+        await sendPushToken(token)
     }
 
     /// `herald://item/<id>`: opens that item in the app.
