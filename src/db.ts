@@ -216,6 +216,12 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE devices ADD COLUMN widget_token TEXT;
   `,
+  // 2026-12-10: when the human last opened the item on any device, so the others can take its
+  // notifications away. Shown to devices only, never to agents; doesn't move updated_at (that
+  // orders the inbox).
+  `
+  ALTER TABLE items ADD COLUMN seen_at INTEGER;
+  `,
 ];
 
 /** `upTo` is for tests that need a database as an older version left it. */

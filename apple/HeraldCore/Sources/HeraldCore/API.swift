@@ -50,6 +50,8 @@ public struct ServerItem: Codable, Equatable, Identifiable, Sendable {
     public var closedAt: String?
     public var closedBy: String?
     public var contentDeleted: Bool
+    /// When the human last opened it, on any device (inbox only; nil from older servers).
+    public var seenAt: String?
     public var answer: ServerAnswer?
     /// The conversation, oldest first. Missing from servers before conversations.
     public var messages: [ServerMessage]?
@@ -66,6 +68,7 @@ public struct ServerItem: Codable, Equatable, Identifiable, Sendable {
         case closedAt = "closed_at"
         case closedBy = "closed_by"
         case contentDeleted = "content_deleted"
+        case seenAt = "seen_at"
     }
 }
 
@@ -354,9 +357,13 @@ public struct HeraldClient: Sendable {
     }
 
     /// The human has seen the item: a critical item stops re-alerting. Changes nothing else.
-    public func markSeen(itemId: Int) async throws {
+    /// `updatedAt`: the item's `updated_at` as shown, so a change that arrived after the screen was
+    /// drawn doesn't count as seen.
+    public func markSeen(itemId: Int, updatedAt: String? = nil) async throws {
         struct R: Decodable { let ok: Bool }
-        let _: R = try await call("POST", "/v1/inbox/\(itemId)/seen", body: [String: String]())
+        var body: [String: String] = [:]
+        if let updatedAt { body["updated_at"] = updatedAt }
+        let _: R = try await call("POST", "/v1/inbox/\(itemId)/seen", body: body)
     }
 
     /// Takes back a done, dismiss or snooze from the last 10 minutes; the item is open again.

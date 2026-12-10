@@ -121,6 +121,8 @@ export interface SummaryItem {
   id: number;
   agent: string;
   key_id: string;
+  /** A held agent reply rather than the item itself: the app keeps the summary until it's read. */
+  reply?: true;
 }
 
 /** Most items listed in a summary push (the extension shows a few titles and "+N more"). */

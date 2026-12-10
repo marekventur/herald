@@ -533,6 +533,22 @@ describe("widget pushes", () => {
   });
 });
 
+describe("seen", () => {
+  test("opening an item sets seen_at for devices, not agents, and doesn't move updated_at", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "q", { title: "Look" });
+    const before = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
+    assert.equal(before.seen_at, null);
+    h.clock.t += 60_000;
+    assert.equal((await h.req("POST", `/v1/inbox/${before.id}/seen`, device.token, { updated_at: before.updated_at })).status, 200);
+    const after = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
+    assert.equal(after.seen_at, new Date(h.clock.t).toISOString());
+    assert.equal(after.updated_at, before.updated_at);
+    const own = await h.req("GET", `/v1/items/${h.keyId(agent.name, "q")}`, agent.token);
+    assert.equal(JSON.stringify(own.body).includes("seen_at"), false);
+  });
+});
+
 describe("widget token rejections", () => {
   test("a widget token APNs refuses is kept until five refusals in a row", async () => {
     const { agent, device } = await h.setup();
@@ -554,5 +570,55 @@ describe("widget token rejections", () => {
       assert.equal(widgetCalls, i);
       assert.equal(token(), i < 5 ? "aa".repeat(32) : null, `after ${i} refusals`);
     }
+  });
+});
+
+describe("summaries", () => {
+  test("a held reply is marked as one in the summary, so the app keeps it until it's read", async () => {
+    const { agent } = await h.setup();
+    await h.post(agent, "done-already", { title: "Earlier" });
+    await h.herald.flush();
+    const sentBefore = h.push.sent.length;
+    h.clock.t = at("2026-12-07T23:00:00Z");
+    await h.post(agent, "n1", { title: "one" });
+    const kid = h.keyId(agent.name, "done-already");
+    const messageId = crypto.randomBytes(12).toString("base64url");
+    const envelope = e2e.encryptMessage(h.keys, agent.name, kid, "agent", messageId, "a reply");
+    assert.equal((await h.req("POST", `/v1/items/${kid}/messages`, agent.token, { message_id: messageId, envelope })).status, 200);
+    h.clock.t = at("2026-12-08T07:30:05Z");
+    await h.herald.tick();
+    const summary = h.push.sent.slice(sentBefore).find((s) => (s.payload.herald as any).summary);
+    assert.ok(summary, "the held item and reply arrive as one summary");
+    const items = (summary!.payload.herald as any).items as { id: number; reply?: boolean }[];
+    assert.deepEqual(items.map((i) => !!i.reply).sort(), [false, true]);
+  });
+});
+
+describe("seen, unchanged", () => {
+  test("seeing an item again without a change since leaves seen_at alone", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "q", { title: "Look" });
+    const { id, updated_at } = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
+    h.clock.t += 60_000;
+    await h.req("POST", `/v1/inbox/${id}/seen`, device.token, { updated_at });
+    const first = (await h.req("GET", "/v1/inbox", device.token)).body.items[0].seen_at;
+    assert.ok(first);
+    h.clock.t += 60_000;
+    await h.req("POST", `/v1/inbox/${id}/seen`, device.token, { updated_at });
+    assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.items[0].seen_at, first);
+  });
+});
+
+describe("seen, stale view", () => {
+  test("seen for an older version, or without one, leaves seen_at alone (but still ends a critical alert)", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "q", { title: "Look" });
+    const shown = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
+    h.clock.t += 60_000;
+    await h.post(agent, "q", { title: "Look again" }); // changed after the screen was drawn
+    await h.req("POST", `/v1/inbox/${shown.id}/seen`, device.token, { updated_at: shown.updated_at });
+    assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.items[0].seen_at, null);
+    await h.req("POST", `/v1/inbox/${shown.id}/seen`, device.token, {});
+    assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.items[0].seen_at, null);
   });
 });
