@@ -50,6 +50,8 @@ public struct ServerItem: Codable, Equatable, Identifiable, Sendable {
     public var closedAt: String?
     public var closedBy: String?
     public var contentDeleted: Bool
+    /// When the human last opened it, on any device (inbox only; nil from older servers).
+    public var seenAt: String?
     public var answer: ServerAnswer?
     /// The conversation, oldest first. Missing from servers before conversations.
     public var messages: [ServerMessage]?
@@ -66,6 +68,7 @@ public struct ServerItem: Codable, Equatable, Identifiable, Sendable {
         case closedAt = "closed_at"
         case closedBy = "closed_by"
         case contentDeleted = "content_deleted"
+        case seenAt = "seen_at"
     }
 }
 

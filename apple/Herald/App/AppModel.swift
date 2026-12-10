@@ -49,7 +49,8 @@ final class AppModel: ObservableObject {
     /// Never from a refresh: one in the background (a lock-screen action, a Mac with its window
     /// closed) would mark a reply read that nobody saw.
     func markRepliesSeen(_ itemId: Int) {
-        acknowledgeIfCritical(itemId)
+        reportSeen(itemId)
+        Task { await NotificationCleanup.clear(itemId: itemId) }
         guard let item = items.first(where: { $0.id == itemId }), replies.hasUnread(item.server) else { return }
         #if os(macOS)
         // Read now, but it stays under "New replies" while it's selected, so the list keeps its highlight.
@@ -59,13 +60,12 @@ final class AppModel: ObservableObject {
         saveReplies()
     }
 
-    /// An open critical item on screen: tell the server, so its alert stops repeating. Once per item
-    /// version (an update, re-alert or snooze ending changes `updatedAt`; `seen` itself doesn't), not on
-    /// every refresh. Best effort: a failure
-    /// is forgotten so the next appearance retries, and an older server just repeats for its hour.
-    private func acknowledgeIfCritical(_ itemId: Int) {
-        guard let item = items.first(where: { $0.id == itemId }), item.server.priority == .critical,
-              item.server.state == .open, let client else { return }
+    /// An item on screen: tell the server, so a critical alert stops repeating and the other devices
+    /// clear its notifications. Once per item version (an update, a reply, a re-alert or a snooze
+    /// ending changes `updatedAt`; `seen` itself doesn't), not on every refresh. Best effort: a
+    /// failure is forgotten so the next appearance retries.
+    private func reportSeen(_ itemId: Int) {
+        guard let item = items.first(where: { $0.id == itemId }), item.server.state != .deleted, let client else { return }
         let mark = "\(itemId)/\(item.server.updatedAt)"
         guard !acknowledged.contains(mark) else { return }
         acknowledged.insert(mark)
@@ -74,7 +74,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// "itemId/updatedAt" pairs already acknowledged in this run of the app.
+    /// "itemId/updatedAt" pairs already reported seen in this run of the app.
     private var acknowledged: Set<String> = []
 
     /// A reply's notification was acted on: what it showed is read, even if the app never opens it.
@@ -293,6 +293,7 @@ final class AppModel: ObservableObject {
             if me == nil { me = try await client.me() }
             let inbox = try await client.inbox()
             items = inbox.items.filter { $0.state != .deleted }.map(client.decrypt).sorted(by: Self.order)
+            await NotificationCleanup.sweep(inbox.items)
             replies.update(with: items.map(\.server))
             saveReplies()
             lastSynced = Date()

@@ -532,3 +532,19 @@ describe("widget pushes", () => {
     assert.equal(JSON.stringify(cleared.body).includes('"widgets":false'), true);
   });
 });
+
+describe("seen", () => {
+  test("opening an item sets seen_at for devices, not agents, and doesn't move updated_at", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "q", { title: "Look" });
+    const before = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
+    assert.equal(before.seen_at, null);
+    h.clock.t += 60_000;
+    assert.equal((await h.req("POST", `/v1/inbox/${before.id}/seen`, device.token, {})).status, 200);
+    const after = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
+    assert.equal(after.seen_at, new Date(h.clock.t).toISOString());
+    assert.equal(after.updated_at, before.updated_at);
+    const own = await h.req("GET", `/v1/items/${h.keyId(agent.name, "q")}`, agent.token);
+    assert.equal(JSON.stringify(own.body).includes("seen_at"), false);
+  });
+});

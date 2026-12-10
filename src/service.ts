@@ -95,6 +95,7 @@ interface ItemRow {
   closed_by: string | null;
   content_deleted_at: number | null;
   repeat_from: number | null;
+  seen_at: number | null;
 }
 
 interface EventRow {
@@ -1155,7 +1156,7 @@ export class Herald {
             .all(device.account_id, since) as (ItemRow & { agent_name: string })[]);
     const account = this.account(device.account_id);
     return {
-      items: rows.map((r) => this.itemJson(r, r.agent_name)),
+      items: rows.map((r) => ({ ...this.itemJson(r, r.agent_name), seen_at: iso(r.seen_at) })),
       badge: this.badge(device.account_id),
       key_fingerprint: account.key_fingerprint,
       server_time: iso(now),
@@ -1239,9 +1240,11 @@ export class Herald {
    * The human has seen the item (opened it, or tapped its notification): a critical item stops
    * re-alerting. Changes nothing else; idempotent.
    */
+  /** The human opened the item on this device: ends a critical alert, and the other devices clear its notifications. */
   seen(device: DeviceRow, id: number) {
     const row = this.deviceItem(device, id);
     this.acknowledge(row.id);
+    this.db.prepare(`UPDATE items SET seen_at = ? WHERE id = ?`).run(this.now(), row.id);
     return { ok: true };
   }
 
@@ -1526,7 +1529,8 @@ export class Herald {
 
   /**
    * Tells each device's widgets to fetch again when the account's items changed: any write (every
-   * change moves updated_at, a removal changes the count) or a scheduled item coming due. Covers
+   * change moves updated_at, a removal changes the count), an item opened on some device (the widget
+   * then clears its notifications too), or a scheduled item coming due. Covers
    * what sends no alert: low items, closes from anywhere, held pushes. At most one push per account
    * per WIDGET_EVERY; a change inside that window goes out when it ends. The first look after a
    * start only records the state.
@@ -1534,14 +1538,14 @@ export class Herald {
   private async pokeWidgets(now: number) {
     const rows = this.db
       .prepare(
-        `SELECT a.id AS account_id, COUNT(i.id) AS n, MAX(i.updated_at) AS u,
+        `SELECT a.id AS account_id, COUNT(i.id) AS n, MAX(i.updated_at) AS u, MAX(i.seen_at) AS s,
                 SUM(CASE WHEN i.notify_at IS NOT NULL AND i.notify_at <= ? THEN 1 ELSE 0 END) AS due
            FROM accounts a LEFT JOIN items i ON i.account_id = a.id GROUP BY a.id`
       )
-      .all(now) as { account_id: number; n: number; u: number; due: number }[];
+      .all(now) as { account_id: number; n: number; u: number; s: number | null; due: number }[];
     const send: number[] = [];
     for (const r of rows) {
-      const seen = `${r.n}:${r.u}:${r.due}`;
+      const seen = `${r.n}:${r.u}:${r.s}:${r.due}`;
       const st = this.widgetState.get(r.account_id);
       if (!st) {
         this.widgetState.set(r.account_id, { seen, sentAt: 0, pending: false });
