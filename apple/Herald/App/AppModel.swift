@@ -186,6 +186,14 @@ final class AppModel: ObservableObject {
               let tracker = try? JSONDecoder().decode(ReplyTracker.self, from: data) else { return ReplyTracker() }
         return tracker
     }
+    /// The read state belongs to the old account or pairing: all of it goes (memory, user defaults
+    /// and the widget's copy), or the next save writes it back.
+    private func clearReplies() {
+        replies = ReplyTracker()
+        UserDefaults.standard.removeObject(forKey: Self.repliesKey)
+        SharedReplies.delete()
+    }
+
     private func saveReplies() {
         if let data = try? JSONEncoder().encode(replies) { UserDefaults.standard.set(data, forKey: Self.repliesKey) }
         // The widget counts unread replies too: give it the same read state, and redraw it.
@@ -275,6 +283,9 @@ final class AppModel: ObservableObject {
                 return
             }
             try SetupStore.save(text)
+            // Pairing again (Settings) replaces the link without a reset: the read state is the old
+            // pairing's, and the widget would show it.
+            if self.link != nil { clearReplies() }
             self.link = link
             self.me = me
             #if os(macOS)
@@ -517,10 +528,7 @@ final class AppModel: ObservableObject {
         link = nil
         me = nil
         items = []
-        // The read state belongs to the old account: all of it goes, or the next save writes it back.
-        replies = ReplyTracker()
-        UserDefaults.standard.removeObject(forKey: Self.repliesKey)
-        SharedReplies.delete()
+        clearReplies()
         #if os(macOS)
         drafts = [:]
         selection = nil
