@@ -548,3 +548,48 @@ describe("seen", () => {
     assert.equal(JSON.stringify(own.body).includes("seen_at"), false);
   });
 });
+
+describe("widget token rejections", () => {
+  test("a widget token APNs refuses is kept until five refusals in a row", async () => {
+    const { agent, device } = await h.setup();
+    await h.req("PATCH", "/v1/devices/me", device.token, { widget_token: "aa".repeat(32) });
+    const send = h.push.send.bind(h.push);
+    let widgetCalls = 0;
+    h.push.send = async (target, payload, headers) => {
+      if (headers.kind !== "widgets") return send(target, payload, headers);
+      widgetCalls++;
+      return { ok: false, status: 400, reason: "BadDeviceToken", dead: true };
+    };
+    const token = () => (h.herald.db.prepare(`SELECT widget_token FROM devices WHERE id = ?`).get(device.id) as any).widget_token;
+    await h.herald.tick();
+    for (let i = 1; i <= 5; i++) {
+      await h.post(agent, `k${i}`, { title: `n${i}`, priority: "low" });
+      h.clock.t += 61_000;
+      await h.herald.tick();
+      await new Promise((r) => setImmediate(r)); // the push isn't awaited by tick
+      assert.equal(widgetCalls, i);
+      assert.equal(token(), i < 5 ? "aa".repeat(32) : null, `after ${i} refusals`);
+    }
+  });
+});
+
+describe("summaries", () => {
+  test("a held reply is marked as one in the summary, so the app keeps it until it's read", async () => {
+    const { agent } = await h.setup();
+    await h.post(agent, "done-already", { title: "Earlier" });
+    await h.herald.flush();
+    const sentBefore = h.push.sent.length;
+    h.clock.t = at("2026-12-07T23:00:00Z");
+    await h.post(agent, "n1", { title: "one" });
+    const kid = h.keyId(agent.name, "done-already");
+    const messageId = crypto.randomBytes(12).toString("base64url");
+    const envelope = e2e.encryptMessage(h.keys, agent.name, kid, "agent", messageId, "a reply");
+    assert.equal((await h.req("POST", `/v1/items/${kid}/messages`, agent.token, { message_id: messageId, envelope })).status, 200);
+    h.clock.t = at("2026-12-08T07:30:05Z");
+    await h.herald.tick();
+    const summary = h.push.sent.slice(sentBefore).find((s) => (s.payload.herald as any).summary);
+    assert.ok(summary, "the held item and reply arrive as one summary");
+    const items = (summary!.payload.herald as any).items as { id: number; reply?: boolean }[];
+    assert.deepEqual(items.map((i) => !!i.reply).sort(), [false, true]);
+  });
+});
