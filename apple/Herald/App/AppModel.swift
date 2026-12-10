@@ -282,10 +282,11 @@ final class AppModel: ObservableObject {
                 error = "This key (\(link.key.fingerprint)) is not the account's (\(fp)). Make a new link with herald device add."
                 return
             }
-            try SetupStore.save(text)
             // Pairing again (Settings) replaces the link without a reset: the read state is the old
-            // pairing's, and the widget would show it.
+            // pairing's, and the widget would show it. Cleared before the new link is stored, so the
+            // widget never sees the new link with the old state.
             if self.link != nil { clearReplies() }
+            try SetupStore.save(text)
             self.link = link
             self.me = me
             #if os(macOS)
