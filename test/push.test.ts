@@ -593,3 +593,18 @@ describe("summaries", () => {
     assert.deepEqual(items.map((i) => !!i.reply).sort(), [false, true]);
   });
 });
+
+describe("seen, unchanged", () => {
+  test("seeing an item again without a change since leaves seen_at alone", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "q", { title: "Look" });
+    const id = (await h.req("GET", "/v1/inbox", device.token)).body.items[0].id;
+    h.clock.t += 60_000;
+    await h.req("POST", `/v1/inbox/${id}/seen`, device.token, {});
+    const first = (await h.req("GET", "/v1/inbox", device.token)).body.items[0].seen_at;
+    assert.ok(first);
+    h.clock.t += 60_000;
+    await h.req("POST", `/v1/inbox/${id}/seen`, device.token, {});
+    assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.items[0].seen_at, first);
+  });
+});

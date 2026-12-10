@@ -1240,13 +1240,17 @@ export class Herald {
 
   /**
    * The human has seen the item (opened it, or tapped its notification): a critical item stops
-   * re-alerting, and `seen_at` moves to now, so the other devices clear its notifications. Doesn't
-   * move updated_at; idempotent.
+   * re-alerting, and `seen_at` moves to now if the item changed since it was last seen, so the other
+   * devices clear its notifications. Doesn't move updated_at; idempotent.
    */
   seen(device: DeviceRow, id: number) {
     const row = this.deviceItem(device, id);
     this.acknowledge(row.id);
-    this.db.prepare(`UPDATE items SET seen_at = ? WHERE id = ?`).run(this.now(), row.id);
+    // Only when something changed since it was last seen (an update, a reply, a re-alert): browsing
+    // an unchanged item again, history above all, would otherwise spend widget pushes on nothing.
+    this.db
+      .prepare(`UPDATE items SET seen_at = ? WHERE id = ? AND (seen_at IS NULL OR seen_at < updated_at)`)
+      .run(this.now(), row.id);
     return { ok: true };
   }
 
