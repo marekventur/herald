@@ -1238,9 +1238,9 @@ export class Herald {
 
   /**
    * The human has seen the item (opened it, or tapped its notification): a critical item stops
-   * re-alerting. Changes nothing else; idempotent.
+   * re-alerting, and `seen_at` moves to now, so the other devices clear its notifications. Doesn't
+   * move updated_at; idempotent.
    */
-  /** The human opened the item on this device: ends a critical alert, and the other devices clear its notifications. */
   seen(device: DeviceRow, id: number) {
     const row = this.deviceItem(device, id);
     this.acknowledge(row.id);
