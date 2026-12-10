@@ -9,20 +9,20 @@ import WidgetKit
 @main
 struct HeraldWidgetBundle: WidgetBundle {
     var body: some Widget {
-        // The same widget (one kind); from iOS 26 it also takes the server's "fetch again" pushes.
-        // (WidgetBundleBuilder takes no if/else: two ifs, exactly one of which holds.)
-        if #available(iOS 26.0, *) {
-            HeraldPushInboxWidget()
-        }
-        if #unavailable(iOS 26.0) {
-            HeraldInboxWidget()
-        }
+        HeraldInboxWidget()
     }
 }
 
 struct HeraldInboxWidget: Widget {
+    // From iOS 26 it also takes the server's "fetch again" pushes: the server sends a content-free
+    // widget push whenever the inbox changes (low items and closes too, which send no alert), so
+    // the widget fetches then instead of waiting for its next refresh.
     var body: some WidgetConfiguration {
-        Self.configuration()
+        if #available(iOS 26.0, *) {
+            Self.configuration().pushHandler(HeraldWidgetPushHandler.self)
+        } else {
+            Self.configuration()
+        }
     }
 
     static func configuration() -> some WidgetConfiguration {
@@ -33,16 +33,6 @@ struct HeraldInboxWidget: Widget {
         .configurationDisplayName("Herald")
         .description("What's waiting for you.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular, .accessoryInline])
-    }
-}
-
-/// The server sends a content-free widget push whenever the inbox changes (low items and closes
-/// too, which send no alert), so the widget fetches then instead of waiting for its next refresh.
-@available(iOS 26.0, *)
-struct HeraldPushInboxWidget: Widget {
-    var body: some WidgetConfiguration {
-        HeraldInboxWidget.configuration()
-            .pushHandler(HeraldWidgetPushHandler.self)
     }
 }
 
