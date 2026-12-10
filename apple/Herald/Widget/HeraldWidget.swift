@@ -74,7 +74,7 @@ struct WidgetRow: Identifiable {
 }
 
 enum InboxSnapshot {
-    /// `count` open items; `top` is the first few, in order.
+    /// `count` items waiting (unread replies, then open items, as in the app's inbox); `top` is the first few, in order.
     case items(count: Int, top: [WidgetRow])
     /// Not set up, or the fetch failed: one calm line instead.
     case message(String)
@@ -136,8 +136,13 @@ struct InboxProvider: TimelineProvider {
             let all = inbox.items.filter { $0.state.isOpen && !client.decrypt($0).isOldKey }
             let open = all.filter { (notifyDate($0) ?? now) <= now }.sorted(by: order)
             let nextDue = all.compactMap(notifyDate).filter { $0 > now }.min()
-            let top = open.prefix(3).map { row(client.decrypt($0)) }
-            return InboxEntry(date: now, snapshot: .items(count: open.count, top: Array(top)), nextDue: nextDue)
+            // Like the app's inbox: closed items with an agent reply not yet read come first.
+            let replies = SharedReplies.load()
+            let replied = inbox.items
+                .filter { replies?.hasUnread($0) == true && !client.decrypt($0).isOldKey }
+                .sorted { (ReplyTracker.latestAgentMessage($0) ?? 0) > (ReplyTracker.latestAgentMessage($1) ?? 0) }
+            let top = (replied.map { row(client.decrypt($0), reply: true) } + open.map { row(client.decrypt($0)) }).prefix(3)
+            return InboxEntry(date: now, snapshot: .items(count: replied.count + open.count, top: Array(top)), nextDue: nextDue)
         } catch let e as APIError where e.isUnauthorized {
             return setUp
         } catch {
@@ -167,14 +172,15 @@ struct InboxProvider: TimelineProvider {
         return a.updatedAt > b.updatedAt
     }
 
-    static func row(_ item: DecryptedItem) -> WidgetRow {
+    static func row(_ item: DecryptedItem, reply: Bool = false) -> WidgetRow {
         let title: String
         if let content = item.content {
             title = content.isPrivate ? "Private item" : content.title
         } else {
             title = item.error != nil ? "Can't decrypt" : "Content deleted"
         }
-        return WidgetRow(id: item.id, title: title, agent: item.server.agent, priority: item.server.priority)
+        let agent = reply ? "\(item.server.agent) replied" : item.server.agent
+        return WidgetRow(id: item.id, title: title, agent: agent, priority: item.server.priority)
     }
 }
 
