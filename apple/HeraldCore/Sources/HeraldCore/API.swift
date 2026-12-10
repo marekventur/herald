@@ -357,9 +357,13 @@ public struct HeraldClient: Sendable {
     }
 
     /// The human has seen the item: a critical item stops re-alerting. Changes nothing else.
-    public func markSeen(itemId: Int) async throws {
+    /// `updatedAt`: the item's `updated_at` as shown, so a change that arrived after the screen was
+    /// drawn doesn't count as seen.
+    public func markSeen(itemId: Int, updatedAt: String? = nil) async throws {
         struct R: Decodable { let ok: Bool }
-        let _: R = try await call("POST", "/v1/inbox/\(itemId)/seen", body: [String: String]())
+        var body: [String: String] = [:]
+        if let updatedAt { body["updated_at"] = updatedAt }
+        let _: R = try await call("POST", "/v1/inbox/\(itemId)/seen", body: body)
     }
 
     /// Takes back a done, dismiss or snooze from the last 10 minutes; the item is open again.

@@ -1240,17 +1240,23 @@ export class Herald {
 
   /**
    * The human has seen the item (opened it, or tapped its notification): a critical item stops
-   * re-alerting, and `seen_at` moves to now if the item changed since it was last seen, so the other
-   * devices clear its notifications. Doesn't move updated_at; idempotent.
+   * re-alerting. With `updated_at` (the version the device showed) equal to the item's, and the item
+   * changed since it was last seen, `seen_at` moves to now, so the other devices clear its
+   * notifications. Doesn't move updated_at; idempotent.
    */
-  seen(device: DeviceRow, id: number) {
+  seen(device: DeviceRow, id: number, input: Record<string, unknown> = {}) {
     const row = this.deviceItem(device, id);
     this.acknowledge(row.id);
-    // Only when something changed since it was last seen (an update, a reply, a re-alert): browsing
-    // an unchanged item again, history above all, would otherwise spend widget pushes on nothing.
-    this.db
-      .prepare(`UPDATE items SET seen_at = ? WHERE id = ? AND (seen_at IS NULL OR seen_at < updated_at)`)
-      .run(this.now(), row.id);
+    // seen_at moves only for the version the device showed (`updated_at` as it had it): a reply that
+    // arrived after the screen was drawn must not count as read on every device. And only when
+    // something changed since it was last seen (an update, a reply, a re-alert): browsing an
+    // unchanged item again, history above all, would otherwise spend widget pushes on nothing.
+    const shown = typeof input.updated_at === "string" ? Date.parse(input.updated_at) : NaN;
+    if (shown === row.updated_at) {
+      this.db
+        .prepare(`UPDATE items SET seen_at = ? WHERE id = ? AND updated_at = ? AND (seen_at IS NULL OR seen_at < updated_at)`)
+        .run(this.now(), row.id, shown);
+    }
     return { ok: true };
   }
 

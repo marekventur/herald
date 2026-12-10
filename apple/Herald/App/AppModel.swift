@@ -70,7 +70,7 @@ final class AppModel: ObservableObject {
         guard !acknowledged.contains(mark) else { return }
         acknowledged.insert(mark)
         Task {
-            do { try await client.markSeen(itemId: itemId) } catch { acknowledged.remove(mark) }
+            do { try await client.markSeen(itemId: itemId, updatedAt: item.server.updatedAt) } catch { acknowledged.remove(mark) }
         }
     }
 
