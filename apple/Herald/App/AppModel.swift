@@ -541,6 +541,10 @@ final class AppModel: ObservableObject {
         } catch {
             self.error = "Couldn't register for pushes: \(describe(error))"
         }
+        #if os(iOS)
+        // After push_env is set: widget pushes go to the same APNs environment.
+        if #available(iOS 26.0, *) { await HeraldWidgets.syncPushToken() }
+        #endif
     }
 
     func describe(_ error: Error) -> String {

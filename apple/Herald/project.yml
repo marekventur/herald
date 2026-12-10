@@ -137,6 +137,8 @@ targets:
       path: Widget/HeraldWidget.entitlements
       properties:
         keychain-access-groups: [$(AppIdentifierPrefix)uk.computerthings.herald.shared]
+        # WidgetKit push updates (iOS 26+): the server's content-free "fetch again".
+        aps-environment: production
 
   # The Mac app: the same sources, bundle id and App Store record as the iPhone app (universal
   # purchase), with its own App Store profiles. Sandboxed, as the Mac App Store requires.

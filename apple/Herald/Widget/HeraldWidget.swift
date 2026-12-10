@@ -9,12 +9,21 @@ import WidgetKit
 @main
 struct HeraldWidgetBundle: WidgetBundle {
     var body: some Widget {
-        HeraldInboxWidget()
+        // The same widget (one kind); from iOS 26 it also takes the server's "fetch again" pushes.
+        if #available(iOS 26.0, *) {
+            HeraldPushInboxWidget()
+        } else {
+            HeraldInboxWidget()
+        }
     }
 }
 
 struct HeraldInboxWidget: Widget {
     var body: some WidgetConfiguration {
+        Self.configuration()
+    }
+
+    static func configuration() -> some WidgetConfiguration {
         StaticConfiguration(kind: HeraldWidgets.kind, provider: InboxProvider()) { entry in
             InboxWidgetView(entry: entry)
                 .containerBackground(.background, for: .widget)
@@ -22,6 +31,24 @@ struct HeraldInboxWidget: Widget {
         .configurationDisplayName("Herald")
         .description("What's waiting for you.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular, .accessoryInline])
+    }
+}
+
+/// The server sends a content-free widget push whenever the inbox changes (low items and closes
+/// too, which send no alert), so the widget fetches then instead of waiting for its next refresh.
+@available(iOS 26.0, *)
+struct HeraldPushInboxWidget: Widget {
+    var body: some WidgetConfiguration {
+        HeraldInboxWidget.configuration()
+            .pushHandler(HeraldWidgetPushHandler.self)
+    }
+}
+
+@available(iOS 26.0, *)
+struct HeraldWidgetPushHandler: WidgetPushHandler {
+    func pushTokenDidChange(_ pushInfo: WidgetPushInfo, widgets: [WidgetInfo]) {
+        let token = widgets.isEmpty ? nil : pushInfo.token
+        Task { await HeraldWidgets.sendPushToken(token) }
     }
 }
 

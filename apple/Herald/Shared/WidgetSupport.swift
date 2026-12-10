@@ -1,4 +1,5 @@
 import Foundation
+import HeraldCore
 import WidgetKit
 
 /// What the app, the notification extension and the widget share about the widget:
@@ -9,6 +10,23 @@ enum HeraldWidgets {
     /// Ask WidgetKit to fetch again (after the app refreshed, or a push arrived).
     static func reloadAll() {
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// Tell the server where widget pushes go (iOS 26+): WidgetKit's push token, or none when no
+    /// widget is placed, so the server doesn't spend pushes on nothing. Called by the widget's push
+    /// handler when the token changes, and by the app on launch in case that call didn't get through.
+    @available(iOS 26.0, macOS 26.0, *)
+    static func sendPushToken(_ token: Data?) async {
+        guard let link = SetupStore.load() else { return }
+        let hex = token.map { $0.map { String(format: "%02x", $0) }.joined() } ?? ""
+        _ = try? await HeraldClient(link).updateDevice(widgetToken: hex)
+    }
+
+    /// The app's side: the current token if a widget is placed.
+    @available(iOS 26.0, macOS 26.0, *)
+    static func syncPushToken() async {
+        let placed = ((try? await WidgetCenter.shared.currentConfigurations()) ?? []).contains { $0.kind == kind }
+        await sendPushToken(placed ? WidgetCenter.shared.currentPushInfo?.token : nil)
     }
 
     /// `herald://item/<id>`: opens that item in the app.

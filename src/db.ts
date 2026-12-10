@@ -211,6 +211,11 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE items ADD COLUMN repeat_from INTEGER;
   `,
+  // 2026-12-10: the device's WidgetKit push token (iOS/macOS 26+). A widget push carries no content,
+  // only "fetch again"; it goes to the same APNs environment as the device's push_token.
+  `
+  ALTER TABLE devices ADD COLUMN widget_token TEXT;
+  `,
 ];
 
 /** `upTo` is for tests that need a database as an older version left it. */

@@ -476,3 +476,59 @@ describe("push failures", () => {
     assert.equal(health.status, 200);
   });
 });
+
+describe("widget pushes", () => {
+  const widgetPushes = () => h.push.sent.filter((s) => s.headers.kind === "widgets");
+
+  test("any change to the items, low ones too, tells the widgets to fetch again; at most once a minute", async () => {
+    const { agent, device } = await h.setup();
+    const widgetToken = "ab".repeat(32);
+    assert.equal((await h.req("PATCH", "/v1/devices/me", device.token, { widget_token: widgetToken })).status, 200);
+    await h.herald.tick(); // the first look only records the state
+    assert.equal(widgetPushes().length, 0);
+
+    await h.post(agent, "fyi", { title: "Quiet note", priority: "low" });
+    await h.herald.tick();
+    assert.equal(widgetPushes().length, 1, "a low item sends no alert, but the widget hears of it");
+    const w = widgetPushes()[0];
+    assert.equal(w.target.token, widgetToken);
+    assert.equal(w.target.env, "sandbox");
+    assert.deepEqual(w.payload.aps, { "content-changed": true });
+
+    h.clock.t += 10_000;
+    await h.post(agent, "fyi2", { title: "Another", priority: "low" });
+    await h.herald.tick();
+    assert.equal(widgetPushes().length, 1, "inside the minute: waits");
+    h.clock.t += 51_000;
+    await h.herald.tick();
+    assert.equal(widgetPushes().length, 2, "the waiting change goes when the minute is up");
+    h.clock.t += 120_000;
+    await h.herald.tick();
+    assert.equal(widgetPushes().length, 2, "nothing changed: nothing sent");
+  });
+
+  test("a scheduled item coming due counts as a change; a device without a widget token gets none", async () => {
+    const { agent, device } = await h.setup();
+    await h.addPhone(); // no widget token
+    await h.req("PATCH", "/v1/devices/me", device.token, { widget_token: "cd".repeat(32) });
+    await h.post(agent, "later", { title: "Later", priority: "low", notify_at: new Date(h.clock.t + 30 * MIN).toISOString() });
+    await h.herald.tick();
+    h.clock.t += 5 * MIN;
+    await h.herald.tick();
+    const before = widgetPushes().length;
+    h.clock.t += 26 * MIN;
+    await h.herald.tick();
+    assert.equal(widgetPushes().length, before + 1);
+    assert.ok(widgetPushes().every((s) => s.target.token === "cd".repeat(32)));
+  });
+
+  test("widget_token must be hex; null clears it", async () => {
+    const { device } = await h.setup();
+    assert.equal((await h.req("PATCH", "/v1/devices/me", device.token, { widget_token: "nope" })).status, 400);
+    const me = await h.req("PATCH", "/v1/devices/me", device.token, { widget_token: "ef".repeat(32) });
+    assert.equal(me.status, 200);
+    assert.equal(JSON.stringify(me.body).includes('"widgets":true'), true);
+    const cleared = await h.req("PATCH", "/v1/devices/me", device.token, { widget_token: null });
+    assert.equal(JSON.stringify(cleared.body).includes('"widgets":false'), true);
+  });
+});

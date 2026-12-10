@@ -11,6 +11,8 @@ export interface PushTarget {
 
 export interface PushHeaders {
   collapseId?: string;
+  /** "widgets": a WidgetKit content-changed push to a widget token (no alert, no collapse id). */
+  kind?: "alert" | "widgets";
 }
 
 export interface PushResult {
@@ -37,6 +39,10 @@ export class LogTransport implements PushTransport {
   async send(target: PushTarget, payload: ApnsPayload, headers: PushHeaders): Promise<PushResult> {
     this.sent.push({ target, payload, headers });
     const alert = payload.aps.alert as { title?: string } | undefined;
+    if (headers.kind === "widgets") {
+      console.log(`[push:log] widgets → …${target.token.slice(-6)} (${target.env})`);
+      return { ok: true, status: 200, id: `log-${this.sent.length}` };
+    }
     console.log(
       `[push:log] → …${target.token.slice(-6)} (${target.env}) category=${payload.aps.category} ` +
         `badge=${payload.aps.badge} title=${JSON.stringify(alert?.title ?? "")}`
@@ -113,9 +119,15 @@ export class ApnsTransport implements PushTransport {
         ":method": "POST",
         ":path": `/3/device/${target.token}`,
         authorization: `bearer ${this.token()}`,
-        "apns-topic": this.cfg.topic,
-        "apns-push-type": "alert",
-        "apns-priority": "10",
+        ...(headers.kind === "widgets"
+          ? {
+              "apns-topic": `${this.cfg.topic}.push-type.widgets`,
+              "apns-push-type": "widgets",
+              "apns-priority": "5",
+              // A stale "fetch again" is worthless: the next timeline refresh covers it.
+              "apns-expiration": String(Math.floor(Date.now() / 1000) + 3600),
+            }
+          : { "apns-topic": this.cfg.topic, "apns-push-type": "alert", "apns-priority": "10" }),
         ...(headers.collapseId ? { "apns-collapse-id": headers.collapseId } : {}),
         "content-type": "application/json",
       });
