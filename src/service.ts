@@ -65,6 +65,7 @@ export interface DeviceRow {
   pending_until: number | null;
   push_token: string | null;
   push_env: "sandbox" | "production" | null;
+  widget_token: string | null;
   tz: string | null;
   app_version: string | null;
   created_at: number;
@@ -151,6 +152,11 @@ const AGENT_VISIBLE = ["answered", "done", "dismissed", "snoozed", "expired", "m
 
 /** How long after done / dismiss / snooze a device may take it back. */
 export const UNDO_WINDOW_MS = 10 * 60_000;
+
+/** At most one widget push per account in this long; WidgetKit budgets them anyway. */
+export const WIDGET_EVERY = 60_000;
+/** A widget token APNs refuses this many times in a row is cleared. */
+export const WIDGET_MAX_REJECTED = 5;
 
 const WAIT_MAX_MS = 120_000;
 const DEVICE_PENDING_MS = 10 * 60_000;
@@ -1026,6 +1032,14 @@ export class Herald {
       sets.push("push_token = ?");
       params.push(input.push_token);
     }
+    if (input.widget_token !== undefined) {
+      if (input.widget_token === "") input.widget_token = null; // the app's way of saying "no widgets"
+      if (input.widget_token !== null && (typeof input.widget_token !== "string" || !/^[0-9a-fA-F]{32,200}$/.test(input.widget_token))) {
+        throw new HttpError(400, "invalid", "widget_token must be a hex WidgetKit push token");
+      }
+      sets.push("widget_token = ?");
+      params.push(input.widget_token);
+    }
     if (input.push_env !== undefined) {
       if (input.push_env !== "sandbox" && input.push_env !== "production") {
         throw new HttpError(400, "invalid", "push_env must be sandbox or production");
@@ -1058,6 +1072,7 @@ export class Herald {
       status: d.status,
       pending_until: iso(d.pending_until),
       push: d.push_token ? d.push_env : null,
+      widgets: d.widget_token !== null,
       tz: d.tz,
       app_version: d.app_version,
       created_at: iso(d.created_at),
@@ -1082,7 +1097,7 @@ export class Herald {
     const now = this.now();
     const r = this.db
       .prepare(
-        `UPDATE devices SET status = 'revoked', revoked_at = ?, push_token = NULL, pending_until = NULL
+        `UPDATE devices SET status = 'revoked', revoked_at = ?, push_token = NULL, widget_token = NULL, pending_until = NULL
          WHERE id = ? AND account_id = ? AND status != 'revoked'`
       )
       .run(now, id.toLowerCase(), accountId);
@@ -1505,6 +1520,88 @@ export class Herald {
     })();
     if (now - this.lastRetention >= HOUR) this.applyRetention();
     await this.flush();
+    await this.pokeWidgets(now);
+  }
+
+  /** Per device: widget pushes APNs refused as a bad token in a row (see sendWidgetPush). */
+  private widgetRejected = new Map<string, number>();
+
+  /** Per account: what the inbox looked like at the last check, and when widgets were last pushed. */
+  private widgetState = new Map<number, { seen: string; sentAt: number; pending: boolean }>();
+
+  /**
+   * Tells each device's widgets to fetch again when the account's items changed: any write (every
+   * change moves updated_at, a removal changes the count) or a scheduled item coming due. Covers
+   * what sends no alert: low items, closes from anywhere, held pushes. At most one push per account
+   * per WIDGET_EVERY; a change inside that window goes out when it ends. The first look after a
+   * start only records the state.
+   */
+  private async pokeWidgets(now: number) {
+    const rows = this.db
+      .prepare(
+        `SELECT a.id AS account_id, COUNT(i.id) AS n, MAX(i.updated_at) AS u,
+                SUM(CASE WHEN i.notify_at IS NOT NULL AND i.notify_at <= ? THEN 1 ELSE 0 END) AS due
+           FROM accounts a LEFT JOIN items i ON i.account_id = a.id GROUP BY a.id`
+      )
+      .all(now) as { account_id: number; n: number; u: number; due: number }[];
+    const send: number[] = [];
+    for (const r of rows) {
+      const seen = `${r.n}:${r.u}:${r.due}`;
+      const st = this.widgetState.get(r.account_id);
+      if (!st) {
+        this.widgetState.set(r.account_id, { seen, sentAt: 0, pending: false });
+        continue;
+      }
+      if (st.seen !== seen) {
+        st.seen = seen;
+        st.pending = true;
+      }
+      if (st.pending && now - st.sentAt >= WIDGET_EVERY) {
+        st.pending = false;
+        st.sentAt = now;
+        send.push(r.account_id);
+      }
+    }
+    for (const accountId of send) {
+      const devices = this.db
+        .prepare(`SELECT * FROM devices WHERE account_id = ? AND status = 'active' AND widget_token IS NOT NULL`)
+        .all(accountId) as DeviceRow[];
+      // Not awaited: a slow APNs must never hold up the rest of the tick (snooze releases, alerts).
+      for (const d of devices) void this.sendWidgetPush(d);
+    }
+  }
+
+  /**
+   * One widget push. The widget token is WidgetKit's, but it lives in the same APNs environment as
+   * the app's own token (both come from the same build and its aps-environment), so push_env serves
+   * for both.
+   */
+  private async sendWidgetPush(d: DeviceRow) {
+    const token = d.widget_token!;
+    try {
+      const r = await this.push.send(
+        { token, env: d.push_env ?? "production" },
+        { aps: { "content-changed": true }, herald: {} },
+        { kind: "widgets" }
+      );
+      if (r.dead) {
+        // Not cleared at the first refusal: a wrong topic or environment on our side would wipe every
+        // widget token until each app registers again. Cleared after WIDGET_MAX_REJECTED in a row.
+        const n = (this.widgetRejected.get(d.id) ?? 0) + 1;
+        this.widgetRejected.set(d.id, n);
+        console.warn(`[push] device ${d.id} widget token rejected (${r.reason}), ${n} in a row`);
+        if (n >= WIDGET_MAX_REJECTED) {
+          this.db.prepare(`UPDATE devices SET widget_token = NULL WHERE id = ? AND widget_token = ?`).run(d.id, token);
+          this.widgetRejected.delete(d.id);
+          console.warn(`[push] device ${d.id} widget token cleared`);
+        }
+        return;
+      }
+      if (r.ok) this.widgetRejected.delete(d.id);
+      else console.warn(`[push] widget push to device ${d.id} failed: ${r.status} ${r.reason ?? ""}`);
+    } catch (err) {
+      console.warn(`[push] widget push to device ${d.id} failed:`, err);
+    }
   }
 
   /**

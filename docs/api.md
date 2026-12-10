@@ -276,7 +276,7 @@ add` prints. No device registration endpoint is open to the internet.
 | | |
 |---|---|
 | `GET /v1/devices/me` | `{device, account: {name, key_fingerprint, url}}`. The app compares `key_fingerprint` with its own key's. The first authenticated request activates a pending device. |
-| `PATCH /v1/devices/me` | `{push_token, push_env: sandbox\|production, tz, app_version, name}`. A `tz` update moves the account's time zone when `tz_follows_device` is on. |
+| `PATCH /v1/devices/me` | `{push_token, push_env: sandbox\|production, widget_token, tz, app_version, name}`. A `tz` update moves the account's time zone when `tz_follows_device` is on. `widget_token` is the WidgetKit push token (hex; `""` or `null` clears it): whenever the account's items change, at most once a minute, the server sends it a content-free widget push (`{"aps": {"content-changed": true}}`) so the widget fetches again. |
 | `GET /v1/inbox?since=<iso>` | `{items, badge, key_fingerprint, server_time}`: open and snoozed items plus anything closed in the last 7 days. With `since`: every item updated after it, deleted ones included. |
 | `GET /v1/inbox/:id` | the item plus `history` |
 | `GET /v1/inbox/:id/images/:image_id` | `{envelope}`: one image, sealed (see `PUT /v1/items` above). The item's preview carries its first image's `{id, sha256, mime}` (not for private items), so the notification can show it. |

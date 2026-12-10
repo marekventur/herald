@@ -239,9 +239,11 @@ public struct HeraldClient: Sendable {
         try await call("GET", "/v1/devices/me")
     }
 
-    public func updateDevice(pushToken: String? = nil, pushEnvironment: PushEnvironment? = nil, timeZone: String? = nil, appVersion: String? = nil, name: String? = nil) async throws -> DeviceInfo {
+    /// `widgetToken`: the WidgetKit push token in hex, or "" for none (no widgets placed).
+    public func updateDevice(pushToken: String? = nil, pushEnvironment: PushEnvironment? = nil, timeZone: String? = nil, appVersion: String? = nil, name: String? = nil, widgetToken: String? = nil) async throws -> DeviceInfo {
         var body: [String: String] = [:]
         if let pushToken { body["push_token"] = pushToken }
+        if let widgetToken { body["widget_token"] = widgetToken }
         if let pushEnvironment { body["push_env"] = pushEnvironment.rawValue }
         if let timeZone { body["tz"] = timeZone }
         if let appVersion { body["app_version"] = appVersion }
