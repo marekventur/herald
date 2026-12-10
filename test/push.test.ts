@@ -540,7 +540,7 @@ describe("seen", () => {
     const before = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
     assert.equal(before.seen_at, null);
     h.clock.t += 60_000;
-    assert.equal((await h.req("POST", `/v1/inbox/${before.id}/seen`, device.token, {})).status, 200);
+    assert.equal((await h.req("POST", `/v1/inbox/${before.id}/seen`, device.token, { updated_at: before.updated_at })).status, 200);
     const after = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
     assert.equal(after.seen_at, new Date(h.clock.t).toISOString());
     assert.equal(after.updated_at, before.updated_at);
@@ -598,13 +598,27 @@ describe("seen, unchanged", () => {
   test("seeing an item again without a change since leaves seen_at alone", async () => {
     const { agent, device } = await h.setup();
     await h.post(agent, "q", { title: "Look" });
-    const id = (await h.req("GET", "/v1/inbox", device.token)).body.items[0].id;
+    const { id, updated_at } = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
     h.clock.t += 60_000;
-    await h.req("POST", `/v1/inbox/${id}/seen`, device.token, {});
+    await h.req("POST", `/v1/inbox/${id}/seen`, device.token, { updated_at });
     const first = (await h.req("GET", "/v1/inbox", device.token)).body.items[0].seen_at;
     assert.ok(first);
     h.clock.t += 60_000;
-    await h.req("POST", `/v1/inbox/${id}/seen`, device.token, {});
+    await h.req("POST", `/v1/inbox/${id}/seen`, device.token, { updated_at });
     assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.items[0].seen_at, first);
+  });
+});
+
+describe("seen, stale view", () => {
+  test("seen for an older version, or without one, leaves seen_at alone (but still ends a critical alert)", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "q", { title: "Look" });
+    const shown = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
+    h.clock.t += 60_000;
+    await h.post(agent, "q", { title: "Look again" }); // changed after the screen was drawn
+    await h.req("POST", `/v1/inbox/${shown.id}/seen`, device.token, { updated_at: shown.updated_at });
+    assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.items[0].seen_at, null);
+    await h.req("POST", `/v1/inbox/${shown.id}/seen`, device.token, {});
+    assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.items[0].seen_at, null);
   });
 });
