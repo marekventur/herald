@@ -548,3 +548,27 @@ describe("seen", () => {
     assert.equal(JSON.stringify(own.body).includes("seen_at"), false);
   });
 });
+
+describe("widget token rejections", () => {
+  test("a widget token APNs refuses is kept until five refusals in a row", async () => {
+    const { agent, device } = await h.setup();
+    await h.req("PATCH", "/v1/devices/me", device.token, { widget_token: "aa".repeat(32) });
+    const send = h.push.send.bind(h.push);
+    let widgetCalls = 0;
+    h.push.send = async (target, payload, headers) => {
+      if (headers.kind !== "widgets") return send(target, payload, headers);
+      widgetCalls++;
+      return { ok: false, status: 400, reason: "BadDeviceToken", dead: true };
+    };
+    const token = () => (h.herald.db.prepare(`SELECT widget_token FROM devices WHERE id = ?`).get(device.id) as any).widget_token;
+    await h.herald.tick();
+    for (let i = 1; i <= 5; i++) {
+      await h.post(agent, `k${i}`, { title: `n${i}`, priority: "low" });
+      h.clock.t += 61_000;
+      await h.herald.tick();
+      await new Promise((r) => setImmediate(r)); // the push isn't awaited by tick
+      assert.equal(widgetCalls, i);
+      assert.equal(token(), i < 5 ? "aa".repeat(32) : null, `after ${i} refusals`);
+    }
+  });
+});
