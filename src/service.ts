@@ -655,8 +655,11 @@ export class Herald {
         )
         .run(row.id, device.id, messageId, env, eventId, now);
       this.resize(row.id);
-      // The human's own action: they've seen the item, so its notifications go on their other devices.
-      this.db.prepare(`UPDATE items SET updated_at = ?, seen_at = ? WHERE id = ?`).run(now, now, row.id);
+      // Written on the version the device showed: the human has seen the item, so its notifications go
+      // on their other devices. Without it (a lock-screen reply), an agent message the human hasn't read
+      // may be there too: seen_at stays.
+      const seen = this.shownCurrent(row, input) ? now : row.seen_at;
+      this.db.prepare(`UPDATE items SET updated_at = ?, seen_at = ? WHERE id = ?`).run(now, seen, row.id);
       return this.rowById(row.id);
     })();
     return this.itemJson(row);
@@ -1227,7 +1230,7 @@ export class Herald {
         .prepare(
           `UPDATE items SET state = 'answered', closed_at = ?, closed_by = ?, updated_at = ?, seen_at = ?, snooze_until = NULL WHERE id = ?`
         )
-        .run(now, `device:${device.id}`, now, now, row.id);
+        .run(now, `device:${device.id}`, now, this.shownCurrent(row, input) ? now : row.seen_at, row.id); // as in deviceMessage
       this.insertEvent(row, "answered", "human", {
         device_id: device.id,
         shown_revision: shown,
@@ -1254,13 +1257,17 @@ export class Herald {
     // arrived after the screen was drawn must not count as read on every device. And only when
     // something changed since it was last seen (an update, a reply, a re-alert): browsing an
     // unchanged item again, history above all, would otherwise spend widget pushes on nothing.
-    const shown = typeof input.updated_at === "string" ? Date.parse(input.updated_at) : NaN;
-    if (shown === row.updated_at) {
+    if (this.shownCurrent(row, input)) {
       this.db
         .prepare(`UPDATE items SET seen_at = ? WHERE id = ? AND updated_at = ? AND (seen_at IS NULL OR seen_at < updated_at)`)
-        .run(this.now(), row.id, shown);
+        .run(this.now(), row.id, row.updated_at);
     }
     return { ok: true };
+  }
+
+  /** The device sent the item's `updated_at` as it showed it, and that's still the current one. */
+  private shownCurrent(row: ItemRow, input: Record<string, unknown>): boolean {
+    return typeof input.updated_at === "string" && Date.parse(input.updated_at) === row.updated_at;
   }
 
   private acknowledge(itemId: number) {
@@ -1544,8 +1551,13 @@ export class Herald {
     try {
       await this.flush();
     } finally {
-      // A failed alert flush must not also stop the widgets from hearing about the change.
-      await this.pokeWidgets(now);
+      // A failed alert flush must not also stop the widgets from hearing about the change, and a
+      // failure here must not replace the flush's error.
+      try {
+        await this.pokeWidgets(now);
+      } catch (e) {
+        console.error("[herald] widget push check failed:", e);
+      }
     }
   }
 
