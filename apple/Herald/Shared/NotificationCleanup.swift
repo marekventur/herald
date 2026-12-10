@@ -28,8 +28,11 @@ enum NotificationCleanup {
             if let listed = info["items"] as? [[String: Any]] {
                 // A summary: over once every entry it lists is. Held replies are listed too (marked
                 // `reply`), and those follow the reply rule.
+                // A summary of more than it lists (it names the first 20) stays: the rest can't be checked.
                 let entries = listed.compactMap { e in (e["id"] as? Int).map { (id: $0, reply: e["reply"] as? Bool == true) } }
-                if !entries.isEmpty, entries.allSatisfy({ over(byId[$0.id], reply: $0.reply, deliveredAt: n.date) }) {
+                let count = info["summary"] as? Int ?? entries.count
+                if !entries.isEmpty, count <= entries.count,
+                   entries.allSatisfy({ over(byId[$0.id], reply: $0.reply, deliveredAt: n.date) }) {
                     gone.append(n.request.identifier)
                 }
             } else if let id = info["item_id"] as? Int {
