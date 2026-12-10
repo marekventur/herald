@@ -516,6 +516,9 @@ final class AppModel: ObservableObject {
         link = nil
         me = nil
         items = []
+        // The read state belongs to the old account: all of it goes, or the next save writes it back.
+        replies = ReplyTracker()
+        UserDefaults.standard.removeObject(forKey: Self.repliesKey)
         SharedReplies.delete()
         #if os(macOS)
         drafts = [:]
