@@ -9,30 +9,47 @@ import WidgetKit
 @main
 struct HeraldWidgetBundle: WidgetBundle {
     var body: some Widget {
+        // WidgetKit has no if/else here, and a configuration can't take the push handler
+        // conditionally. So from iOS 26 the push-enabled widget owns the kind, and this one moves to
+        // a kind of its own with no sizes (it doesn't show up anywhere).
         HeraldInboxWidget()
+        if #available(iOS 26.0, *) {
+            HeraldPushInboxWidget()
+        }
     }
 }
 
+/// The widget before iOS 26 (see the bundle).
 struct HeraldInboxWidget: Widget {
-    // From iOS 26 it also takes the server's "fetch again" pushes: the server sends a content-free
-    // widget push whenever the inbox changes (low items and closes too, which send no alert), so
-    // the widget fetches then instead of waiting for its next refresh.
     var body: some WidgetConfiguration {
         if #available(iOS 26.0, *) {
-            Self.configuration().pushHandler(HeraldWidgetPushHandler.self)
+            Self.configuration(kind: HeraldWidgets.kind + ".legacy", families: [])
         } else {
-            Self.configuration()
+            Self.configuration(kind: HeraldWidgets.kind, families: Self.families)
         }
     }
 
-    static func configuration() -> some WidgetConfiguration {
-        StaticConfiguration(kind: HeraldWidgets.kind, provider: InboxProvider()) { entry in
+    static let families: [WidgetFamily] = [.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular, .accessoryInline]
+
+    static func configuration(kind: String, families: [WidgetFamily]) -> some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: InboxProvider()) { entry in
             InboxWidgetView(entry: entry)
                 .containerBackground(.background, for: .widget)
         }
         .configurationDisplayName("Herald")
         .description("What's waiting for you.")
-        .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular, .accessoryInline])
+        .supportedFamilies(families)
+    }
+}
+
+/// From iOS 26 it also takes the server's "fetch again" pushes: the server sends a content-free
+/// widget push whenever the inbox changes (low items and closes too, which send no alert), so the
+/// widget fetches then instead of waiting for its next refresh.
+@available(iOS 26.0, *)
+struct HeraldPushInboxWidget: Widget {
+    var body: some WidgetConfiguration {
+        HeraldInboxWidget.configuration(kind: HeraldWidgets.kind, families: HeraldInboxWidget.families)
+            .pushHandler(HeraldWidgetPushHandler.self)
     }
 }
 
