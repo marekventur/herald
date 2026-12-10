@@ -155,6 +155,8 @@ export const UNDO_WINDOW_MS = 10 * 60_000;
 
 /** At most one widget push per account in this long; WidgetKit budgets them anyway. */
 export const WIDGET_EVERY = 60_000;
+/** A widget token APNs refuses this many times in a row is cleared. */
+export const WIDGET_MAX_REJECTED = 5;
 
 const WAIT_MAX_MS = 120_000;
 const DEVICE_PENDING_MS = 10 * 60_000;
@@ -1521,8 +1523,8 @@ export class Herald {
     await this.pokeWidgets(now);
   }
 
-  /** Widget pushes APNs refused as a bad token since the start (the token is kept; see pokeWidgets). */
-  widgetRejected = 0;
+  /** Per device: widget pushes APNs refused as a bad token in a row (see sendWidgetPush). */
+  private widgetRejected = new Map<string, number>();
 
   /** Per account: what the inbox looked like at the last check, and when widgets were last pushed. */
   private widgetState = new Map<number, { seen: string; sentAt: number; pending: boolean }>();
@@ -1564,25 +1566,41 @@ export class Herald {
       const devices = this.db
         .prepare(`SELECT * FROM devices WHERE account_id = ? AND status = 'active' AND widget_token IS NOT NULL`)
         .all(accountId) as DeviceRow[];
-      for (const d of devices) {
-        try {
-          const r = await this.push.send(
-            { token: d.widget_token!, env: d.push_env ?? "production" },
-            { aps: { "content-changed": true }, herald: {} },
-            { kind: "widgets" }
-          );
-          if (r.dead) {
-            // Kept, for now: a wrong topic or environment on our side would otherwise wipe every
-            // widget token until each app registers again. Counted, to see if it ever happens.
-            this.widgetRejected++;
-            console.warn(`[push] device ${d.id} widget token rejected (${r.reason}); kept (${this.widgetRejected} so far)`);
-          } else if (!r.ok) {
-            console.warn(`[push] widget push to device ${d.id} failed: ${r.status} ${r.reason ?? ""}`);
-          }
-        } catch (err) {
-          console.warn(`[push] widget push to device ${d.id} failed:`, err);
+      // Not awaited: a slow APNs must never hold up the rest of the tick (snooze releases, alerts).
+      for (const d of devices) void this.sendWidgetPush(d);
+    }
+  }
+
+  /**
+   * One widget push. The widget token is WidgetKit's, but it lives in the same APNs environment as
+   * the app's own token (both come from the same build and its aps-environment), so push_env serves
+   * for both.
+   */
+  private async sendWidgetPush(d: DeviceRow) {
+    const token = d.widget_token!;
+    try {
+      const r = await this.push.send(
+        { token, env: d.push_env ?? "production" },
+        { aps: { "content-changed": true }, herald: {} },
+        { kind: "widgets" }
+      );
+      if (r.dead) {
+        // Not cleared at the first refusal: a wrong topic or environment on our side would wipe every
+        // widget token until each app registers again. Cleared after WIDGET_MAX_REJECTED in a row.
+        const n = (this.widgetRejected.get(d.id) ?? 0) + 1;
+        this.widgetRejected.set(d.id, n);
+        console.warn(`[push] device ${d.id} widget token rejected (${r.reason}), ${n} in a row`);
+        if (n >= WIDGET_MAX_REJECTED) {
+          this.db.prepare(`UPDATE devices SET widget_token = NULL WHERE id = ? AND widget_token = ?`).run(d.id, token);
+          this.widgetRejected.delete(d.id);
+          console.warn(`[push] device ${d.id} widget token cleared`);
         }
+        return;
       }
+      if (r.ok) this.widgetRejected.delete(d.id);
+      else console.warn(`[push] widget push to device ${d.id} failed: ${r.status} ${r.reason ?? ""}`);
+    } catch (err) {
+      console.warn(`[push] widget push to device ${d.id} failed:`, err);
     }
   }
 
