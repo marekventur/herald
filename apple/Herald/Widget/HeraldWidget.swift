@@ -10,9 +10,11 @@ import WidgetKit
 struct HeraldWidgetBundle: WidgetBundle {
     var body: some Widget {
         // The same widget (one kind); from iOS 26 it also takes the server's "fetch again" pushes.
+        // (WidgetBundleBuilder takes no if/else: two ifs, exactly one of which holds.)
         if #available(iOS 26.0, *) {
             HeraldPushInboxWidget()
-        } else {
+        }
+        if #unavailable(iOS 26.0) {
             HeraldInboxWidget()
         }
     }
