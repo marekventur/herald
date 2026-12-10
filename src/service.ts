@@ -1521,6 +1521,9 @@ export class Herald {
     await this.pokeWidgets(now);
   }
 
+  /** Widget pushes APNs refused as a bad token since the start (the token is kept; see pokeWidgets). */
+  widgetRejected = 0;
+
   /** Per account: what the inbox looked like at the last check, and when widgets were last pushed. */
   private widgetState = new Map<number, { seen: string; sentAt: number; pending: boolean }>();
 
@@ -1569,8 +1572,10 @@ export class Herald {
             { kind: "widgets" }
           );
           if (r.dead) {
-            console.warn(`[push] device ${d.id} widget token rejected (${r.reason}); clearing it`);
-            this.db.prepare(`UPDATE devices SET widget_token = NULL WHERE id = ?`).run(d.id);
+            // Kept, for now: a wrong topic or environment on our side would otherwise wipe every
+            // widget token until each app registers again. Counted, to see if it ever happens.
+            this.widgetRejected++;
+            console.warn(`[push] device ${d.id} widget token rejected (${r.reason}); kept (${this.widgetRejected} so far)`);
           } else if (!r.ok) {
             console.warn(`[push] widget push to device ${d.id} failed: ${r.status} ${r.reason ?? ""}`);
           }
