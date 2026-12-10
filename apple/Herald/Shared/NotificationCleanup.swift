@@ -26,9 +26,10 @@ enum NotificationCleanup {
         for n in await center.deliveredNotifications() {
             guard let info = info(n) else { continue }
             if let listed = info["items"] as? [[String: Any]] {
-                // A summary: over once every item it lists is.
-                let ids = listed.compactMap { $0["id"] as? Int }
-                if !ids.isEmpty, ids.allSatisfy({ over(byId[$0], reply: false, deliveredAt: n.date) }) {
+                // A summary: over once every entry it lists is. Held replies are listed too (marked
+                // `reply`), and those follow the reply rule.
+                let entries = listed.compactMap { e in (e["id"] as? Int).map { (id: $0, reply: e["reply"] as? Bool == true) } }
+                if !entries.isEmpty, entries.allSatisfy({ over(byId[$0.id], reply: $0.reply, deliveredAt: n.date) }) {
                     gone.append(n.request.identifier)
                 }
             } else if let id = info["item_id"] as? Int {
@@ -51,15 +52,17 @@ enum NotificationCleanup {
     private static func over(_ item: ServerItem?, reply: Bool, deliveredAt: Date) -> Bool {
         guard let item else { return true }
         if item.state == .deleted || item.contentDeleted { return true }
-        // seen_at is the server's clock, the delivery date the device's. For a reply only a clear
-        // margin counts, so a skewed clock keeps it: an unread reply cleared is the worse mistake.
-        // An alert has none, so opening the item elsewhere straight after it arrived still clears it.
-        if let seen = item.seenAt.flatMap(date), seen >= deliveredAt.addingTimeInterval(reply ? skewMargin : 0) { return true }
+        // seen_at is the server's clock, the delivery date the device's, so only a margin counts. A
+        // reply's is wide (an unread reply cleared is the worse mistake); an alert's is a few seconds,
+        // so opening the item elsewhere straight after it arrived still clears it.
+        if let seen = item.seenAt.flatMap(date),
+           seen >= deliveredAt.addingTimeInterval(reply ? replySkewMargin : alertSkewMargin) { return true }
         return !reply && item.state != .open
     }
 
-    /// How much later than a reply's delivery the server's seen_at must be to count.
-    private static let skewMargin: TimeInterval = 120
+    /// How much later than a notification's delivery the server's seen_at must be to count.
+    private static let replySkewMargin: TimeInterval = 120
+    private static let alertSkewMargin: TimeInterval = 5
 
     private static let isoFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()

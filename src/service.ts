@@ -1777,7 +1777,12 @@ export class Herald {
       if (held.length > 1) {
         const quiet = held.some((l) => l.push.held === HELD_QUIET);
         const urgent = held.some((l) => l.push.priority === "high" || l.push.priority === "critical");
-        const items = held.map((l) => ({ id: l.item.id, agent: l.item.agent_name, key_id: l.item.key_id }));
+        const items = held.map((l) => ({
+          id: l.item.id,
+          agent: l.item.agent_name,
+          key_id: l.item.key_id,
+          ...(l.push.reason === "message" ? { reply: true as const } : {}),
+        }));
         batches.push({ pushes: held.map((l) => l.push), payload: summaryPayload(items, badge, { quiet, urgent }, sounds), collapseId: `summary-${device.id}` });
       }
       for (const l of live) {
