@@ -36,11 +36,11 @@ enum NotificationCleanup {
                 let entries = listed.compactMap { e in (e["id"] as? Int).map { (id: $0, reply: e["reply"] as? Bool == true) } }
                 let count = info["summary"] as? Int ?? entries.count
                 if !entries.isEmpty, count <= entries.count,
-                   entries.allSatisfy({ over(byId[$0.id], reply: $0.reply, deliveredAt: n.date) }) {
+                   entries.allSatisfy({ over(byId[$0.id], reply: $0.reply) }) {
                     gone.append(n.request.identifier)
                 }
             } else if let id = info["item_id"] as? Int {
-                if over(byId[id], reply: info["message"] as? Bool == true, deliveredAt: n.date) {
+                if over(byId[id], reply: info["message"] as? Bool == true) {
                     gone.append(n.request.identifier)
                 }
             }
@@ -54,25 +54,20 @@ enum NotificationCleanup {
 
     /// An alert is over once the item isn't open any more (answered, done, dismissed, snoozed,
     /// expired); a reply stays until it's read, since replies usually come after the item closed.
-    /// Either is over once the item was opened after it arrived, or deleted, or gone from the inbox
-    /// (deleted, or closed so long ago that it's no longer listed).
-    private static func over(_ item: ServerItem?, reply: Bool, deliveredAt: Date) -> Bool {
+    /// Either is over once the item was opened as it is now, or deleted, or gone from the inbox
+    /// (deleted, or closed so long ago that it's no longer listed). Only notifications older than
+    /// the inbox get here (see sweep), so the inbox already reflects what each one announced.
+    private static func over(_ item: ServerItem?, reply: Bool) -> Bool {
         guard let item else { return true }
         if item.state == .deleted || item.contentDeleted { return true }
-        // seen_at is the server's clock, the delivery date the device's, so only a margin counts. A
-        // reply's is wide (an unread reply cleared is the worse mistake); an alert's is a few seconds,
-        // so opening the item elsewhere straight after it arrived still clears it.
-        // For an alert, seen_at counts only if it's at or after the item's last change (both server
-        // clock): it was seen as it is now, whatever the device's clock says.
-        if let seen = item.seenAt.flatMap(date),
-           seen >= deliveredAt.addingTimeInterval(reply ? replySkewMargin : alertSkewMargin),
-           reply || date(item.updatedAt).map({ seen >= $0 }) ?? false { return true }
+        // Opened as it is now: seen_at at or after the item's last change, both on the server's clock,
+        // so no device clock is involved. A new alert or reply moves updated_at, so it isn't cleared
+        // until the item is opened again. Anything else that moves updated_at (an action, a later
+        // message) only keeps a notification longer, never clears one early.
+        if let seen = item.seenAt.flatMap(date), let changed = date(item.updatedAt), seen >= changed { return true }
         return !reply && item.state != .open
     }
 
-    /// How much later than a notification's delivery the server's seen_at must be to count.
-    private static let replySkewMargin: TimeInterval = 120
-    private static let alertSkewMargin: TimeInterval = 5
     /// Notifications delivered this close to the inbox request are left for the next sweep.
     private static let snapshotMargin: TimeInterval = 2
 
