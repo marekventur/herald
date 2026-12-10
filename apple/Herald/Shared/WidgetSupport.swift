@@ -33,7 +33,7 @@ enum HeraldWidgets {
             await sendPushToken(nil)
             return
         }
-        guard let token = WidgetCenter.shared.currentPushInfo?.token else { return }
+        guard let token = await WidgetCenter.shared.currentPushInfo?.token else { return }
         await sendPushToken(token)
     }
 
