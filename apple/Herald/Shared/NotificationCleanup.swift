@@ -16,7 +16,9 @@ enum NotificationCleanup {
         if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
     }
 
-    /// Checks the delivered notifications against the server's items (`GET /v1/inbox`, all of them).
+    /// Checks the delivered notifications against the server's items. `items` must be the full
+    /// inbox (`GET /v1/inbox` without `since`): an item missing from it counts as gone, so a partial
+    /// list would take away notifications for items that are still there.
     static func sweep(_ items: [ServerItem]) async {
         let byId = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let center = UNUserNotificationCenter.current()
@@ -49,9 +51,15 @@ enum NotificationCleanup {
     private static func over(_ item: ServerItem?, reply: Bool, deliveredAt: Date) -> Bool {
         guard let item else { return true }
         if item.state == .deleted || item.contentDeleted { return true }
-        if let seen = item.seenAt.flatMap(date), seen >= deliveredAt { return true }
+        // seen_at is the server's clock, the delivery date the device's. For a reply only a clear
+        // margin counts, so a skewed clock keeps it: an unread reply cleared is the worse mistake.
+        // An alert has none, so opening the item elsewhere straight after it arrived still clears it.
+        if let seen = item.seenAt.flatMap(date), seen >= deliveredAt.addingTimeInterval(reply ? skewMargin : 0) { return true }
         return !reply && item.state != .open
     }
+
+    /// How much later than a reply's delivery the server's seen_at must be to count.
+    private static let skewMargin: TimeInterval = 120
 
     private static let isoFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()

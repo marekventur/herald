@@ -14,7 +14,8 @@ enum HeraldWidgets {
 
     /// Tell the server where widget pushes go (iOS 26+): WidgetKit's push token, or none when no
     /// widget is placed, so the server doesn't spend pushes on nothing. Called by the widget's push
-    /// handler when the token changes, and by the app on launch in case that call didn't get through.
+    /// handler when the token changes, and by the app each time it registers for pushes (every launch
+    /// once set up, in didRegister), in case the handler's call didn't get through.
     @available(iOS 26.0, macOS 26.0, *)
     static func sendPushToken(_ token: Data?) async {
         guard let link = SetupStore.load() else { return }
