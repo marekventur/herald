@@ -47,7 +47,7 @@ export interface Harness {
     agent: string,
     key: string,
     answer: { option_id?: string; option_label?: string; text?: string },
-    opts?: { shown?: { raw: any; content: any }; answerId?: string }
+    opts?: { shown?: { raw: any; content: any }; answerId?: string; updatedAt?: string }
   ): Promise<{ status: number; body: any }>;
   /** What `herald events` / `wait` decrypt to. */
   agentEvents(agent: Agent, after?: number): Promise<any[]>;
@@ -159,6 +159,7 @@ export async function harness(): Promise<Harness> {
         envelope,
         answer_id: opts.answerId ?? crypto.randomUUID(),
         shown_revision: shown.raw.revision,
+        updated_at: opts.updatedAt,
       });
     },
     async agentEvents(agent, after) {

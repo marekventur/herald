@@ -622,3 +622,121 @@ describe("seen, stale view", () => {
     assert.equal((await h.req("GET", "/v1/inbox", device.token)).body.items[0].seen_at, null);
   });
 });
+
+describe("seen, the human's own actions", () => {
+  const inboxItem = async (device: { token: string }) => (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
+  const seenAsItIs = (item: any) => item.seen_at !== null && Date.parse(item.seen_at) >= Date.parse(item.updated_at);
+  const humanMessage = async (device: { token: string }, agent: string, key: string, id: number, updatedAt?: string) => {
+    const messageId = "msg-" + crypto.randomUUID();
+    const envelope = e2e.encryptMessage(h.keys, agent, h.keyId(agent, key), "human", messageId, "On it");
+    const body: Record<string, unknown> = { message_id: messageId, envelope };
+    if (updatedAt) body.updated_at = updatedAt;
+    assert.equal((await h.req("POST", `/v1/inbox/${id}/messages`, device.token, body)).status, 200);
+  };
+
+  test("a message on the version shown marks it seen; without one, or on an older one, it doesn't", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "m", { title: "Look" });
+    let item = await inboxItem(device);
+    h.clock.t += 60_000;
+    await humanMessage(device, agent.name, "m", item.id); // a lock-screen reply: no version
+    item = await inboxItem(device);
+    assert.equal(item.seen_at, null);
+    const stale = item.updated_at;
+    h.clock.t += 60_000;
+    await h.post(agent, "m", { title: "Look again" }); // changed since
+    h.clock.t += 60_000;
+    await humanMessage(device, agent.name, "m", item.id, stale);
+    assert.equal((await inboxItem(device)).seen_at, null, "an unread change stays unread");
+    const current = (await inboxItem(device)).updated_at;
+    h.clock.t += 60_000;
+    await humanMessage(device, agent.name, "m", item.id, current);
+    assert.ok(seenAsItIs(await inboxItem(device)));
+  });
+
+  test("an answer on the version shown marks it seen; without one it doesn't", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "q", { title: "Ship it?", options: [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }] });
+    h.clock.t += 60_000;
+    assert.equal((await h.phoneAnswer(device, agent.name, "q", { option_id: "yes", option_label: "Yes" })).status, 200);
+    assert.equal((await inboxItem(device)).seen_at, null);
+
+    await h.post(agent, "q2", { title: "And this?", options: [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }] });
+    const shown = await h.phoneItem(device, agent.name, "q2");
+    h.clock.t += 60_000;
+    const r = await h.phoneAnswer(device, agent.name, "q2", { option_id: "yes", option_label: "Yes" },
+      { shown, updatedAt: shown.raw.updated_at });
+    assert.equal(r.status, 200);
+    const item = (await h.req("GET", "/v1/inbox", device.token)).body.items.find((i: any) => i.id === shown.raw.id);
+    assert.ok(seenAsItIs(item));
+  });
+
+  test("dismiss marks it seen, with no version needed", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "n", { title: "FYI", kind: "notice" });
+    const { id } = await inboxItem(device);
+    h.clock.t += 60_000;
+    assert.equal((await h.req("POST", `/v1/inbox/${id}/dismiss`, device.token, {})).status, 200);
+    assert.ok(seenAsItIs(await inboxItem(device)));
+  });
+
+  test("an action or an undo from a device marks the item seen as it now is", async () => {
+    const { agent, device } = await h.setup();
+    await h.post(agent, "q", { title: "Look" });
+    const { id } = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
+    const seenNow = async () => {
+      const item = (await h.req("GET", "/v1/inbox", device.token)).body.items[0];
+      assert.ok(item.seen_at, "seen_at set");
+      assert.ok(Date.parse(item.seen_at) >= Date.parse(item.updated_at), "seen at or after the last change");
+    };
+    h.clock.t += 60_000;
+    assert.equal((await h.req("POST", `/v1/inbox/${id}/snooze`, device.token, { for: "2h" })).status, 200);
+    await seenNow();
+    h.clock.t += 60_000;
+    assert.equal((await h.req("POST", `/v1/inbox/${id}/undo`, device.token, {})).status, 200);
+    await seenNow();
+    h.clock.t += 60_000;
+    assert.equal((await h.req("POST", `/v1/inbox/${id}/done`, device.token, {})).status, 200);
+    await seenNow();
+  });
+});
+
+describe("widget pushes, failed flush", () => {
+  test("the widgets still hear of a change when the alert flush throws", async () => {
+    const { agent, device } = await h.setup();
+    assert.equal((await h.req("PATCH", "/v1/devices/me", device.token, { widget_token: "cd".repeat(32) })).status, 200);
+    await h.herald.tick();
+    await h.post(agent, "fyi", { title: "Quiet note", priority: "low" });
+    const herald = h.herald as unknown as { flush: () => Promise<void> };
+    const flush = herald.flush;
+    herald.flush = async () => {
+      throw new Error("flush broke");
+    };
+    try {
+      await assert.rejects(h.herald.tick(), /flush broke/);
+    } finally {
+      herald.flush = flush;
+    }
+    assert.equal(h.push.sent.filter((s) => s.headers.kind === "widgets").length, 1);
+  });
+
+  test("a widget failure doesn't replace the flush's error", async () => {
+    await h.setup();
+    const herald = h.herald as unknown as { flush: () => Promise<void>; pokeWidgets: () => Promise<void> };
+    const { flush, pokeWidgets } = herald;
+    herald.flush = async () => {
+      throw new Error("flush broke");
+    };
+    herald.pokeWidgets = async () => {
+      throw new Error("widgets broke");
+    };
+    const quiet = console.error;
+    console.error = () => {};
+    try {
+      await assert.rejects(h.herald.tick(), /flush broke/);
+    } finally {
+      Object.assign(herald, { flush, pokeWidgets });
+      console.error = quiet;
+    }
+  });
+});

@@ -283,10 +283,14 @@ final class AppModel: ObservableObject {
                 return
             }
             // Pairing again (Settings) replaces the link without a reset: the read state is the old
-            // pairing's, and the widget would show it. Cleared before the new link is stored, so the
-            // widget never sees the new link with the old state.
-            if self.link != nil { clearReplies() }
+            // pairing's, and the widget would show it. The widget's copy goes before the new link is
+            // stored, so the widget never sees the new link with the old state; the app's own only once
+            // the save worked, since a failed save keeps the old link (and the next save would write
+            // the old state back to the widget anyway).
+            let replacing = self.link != nil
+            if replacing { SharedReplies.delete() }
             try SetupStore.save(text)
+            if replacing { clearReplies() }
             self.link = link
             self.me = me
             #if os(macOS)
@@ -301,26 +305,33 @@ final class AppModel: ObservableObject {
     }
 
     func refresh() async {
-        guard let client else { return }
+        guard let link, let client else { return }
         loading = true
         defer { loading = false }
         do {
-            if me == nil { me = try await client.me() }
+            if me == nil {
+                let fetched = try await client.me()
+                guard self.link == link else { return } // paired again or reset meanwhile
+                me = fetched
+            }
             let asked = Date()
             let inbox = try await client.inbox()
+            guard self.link == link else { return } // the old pairing's items: not this one's
             items = inbox.items.filter { $0.state != .deleted }.map(client.decrypt).sorted(by: Self.order)
-            await NotificationCleanup.sweep(inbox.items, askedAt: asked)
             replies.update(with: items.map(\.server))
-            saveReplies()
+            saveReplies() // also redraws the widget
             lastSynced = Date()
             staleSince = nil
-            HeraldWidgets.reloadAll()
-            try? await UNUserNotificationCenter.current().setBadgeCount(inbox.badge)
             if let fp = inbox.keyFingerprint, fp != client.key.fingerprint {
                 error = "The account's key changed (now \(fp)). Set this \(ThisDevice.noun) up again with herald device add."
             } else {
                 error = nil
             }
+            await NotificationCleanup.sweep(inbox.items, askedAt: asked)
+            guard self.link == link else { return }
+            try? await UNUserNotificationCenter.current().setBadgeCount(inbox.badge)
+        } catch where self.link != link {
+            // The old pairing's failure: nothing to say about this one.
         } catch let e as APIError where e.isUnauthorized {
             staleSince = nil
             error = "This \(ThisDevice.noun) was removed from the account. Set it up again with herald device add."
@@ -353,7 +364,8 @@ final class AppModel: ObservableObject {
         do {
             try await client.answer(itemId: item.server.id, agent: item.server.agent, keyId: item.server.keyId,
                                     shownRevision: item.server.revision, shownMac: content.mac, optionId: optionId,
-                                    optionLabel: content.options?.first { $0.id == optionId }?.label, text: text)
+                                    optionLabel: content.options?.first { $0.id == optionId }?.label, text: text,
+                                    shownUpdatedAt: item.server.updatedAt)
             await refresh()
             return true
         } catch {
@@ -366,7 +378,8 @@ final class AppModel: ObservableObject {
     func sendMessage(_ text: String, _ item: DecryptedItem) async -> Bool {
         guard let client else { return false }
         do {
-            try await client.sendMessage(text, itemId: item.server.id, agent: item.server.agent, keyId: item.server.keyId)
+            try await client.sendMessage(text, itemId: item.server.id, agent: item.server.agent, keyId: item.server.keyId,
+                                         shownUpdatedAt: item.server.updatedAt)
             await refresh()
             return true
         } catch {

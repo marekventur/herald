@@ -325,25 +325,30 @@ public struct HeraldClient: Sendable {
     @discardableResult
     public func answer(itemId: Int, agent: String, keyId: String, shownRevision: Int, shownMac: String,
                        optionId: String? = nil, optionLabel: String? = nil, text: String? = nil,
-                       answerId: String = UUID().uuidString, at: Date = Date()) async throws -> ServerItem {
+                       answerId: String = UUID().uuidString, at: Date = Date(),
+                       shownUpdatedAt: String? = nil) async throws -> ServerItem {
         let content = AnswerContent(optionId: optionId, optionLabel: optionLabel, text: text, shownMac: shownMac,
                                     deviceId: deviceId.uuidString.lowercased(), at: at)
         let envelope = try key.seal(content, role: .answer, agent: agent, keyId: keyId)
-        struct Body: Encodable { let envelope: String; let answer_id: String; let shown_revision: Int }
+        struct Body: Encodable { let envelope: String; let answer_id: String; let shown_revision: Int; let updated_at: String? }
         struct R: Decodable { let item: ServerItem }
         let r: R = try await call("POST", "/v1/inbox/\(itemId)/answer",
-                                  body: Body(envelope: envelope, answer_id: answerId, shown_revision: shownRevision))
+                                  body: Body(envelope: envelope, answer_id: answerId, shown_revision: shownRevision,
+                                             updated_at: shownUpdatedAt))
         return r.item
     }
 
     /// Write under an item: the human's side of its conversation. Retrying with the same `messageId` is safe.
+    /// `shownUpdatedAt`: the item's `updated_at` as shown; if still current, the item counts as seen
+    /// (with `answer` too).
     @discardableResult
     public func sendMessage(_ text: String, itemId: Int, agent: String, keyId: String,
-                            messageId: String = UUID().uuidString) async throws -> ServerItem {
+                            messageId: String = UUID().uuidString, shownUpdatedAt: String? = nil) async throws -> ServerItem {
         let envelope = try key.sealMessage(text, sender: .human, messageId: messageId, agent: agent, keyId: keyId)
-        struct Body: Encodable { let envelope: String; let message_id: String }
+        struct Body: Encodable { let envelope: String; let message_id: String; let updated_at: String? }
         struct R: Decodable { let item: ServerItem }
-        let r: R = try await call("POST", "/v1/inbox/\(itemId)/messages", body: Body(envelope: envelope, message_id: messageId))
+        let r: R = try await call("POST", "/v1/inbox/\(itemId)/messages",
+                                  body: Body(envelope: envelope, message_id: messageId, updated_at: shownUpdatedAt))
         return r.item
     }
 
