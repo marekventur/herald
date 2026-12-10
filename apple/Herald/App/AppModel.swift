@@ -294,9 +294,10 @@ final class AppModel: ObservableObject {
         defer { loading = false }
         do {
             if me == nil { me = try await client.me() }
+            let asked = Date()
             let inbox = try await client.inbox()
             items = inbox.items.filter { $0.state != .deleted }.map(client.decrypt).sorted(by: Self.order)
-            await NotificationCleanup.sweep(inbox.items)
+            await NotificationCleanup.sweep(inbox.items, askedAt: asked)
             replies.update(with: items.map(\.server))
             saveReplies()
             lastSynced = Date()

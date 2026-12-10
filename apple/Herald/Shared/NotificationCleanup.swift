@@ -18,12 +18,16 @@ enum NotificationCleanup {
 
     /// Checks the delivered notifications against the server's items. `items` must be the full
     /// inbox (`GET /v1/inbox` without `since`): an item missing from it counts as gone, so a partial
-    /// list would take away notifications for items that are still there.
-    static func sweep(_ items: [ServerItem]) async {
+    /// list would take away notifications for items that are still there. `askedAt` is when the inbox
+    /// was requested (this device's clock, like the delivery dates): only notifications delivered
+    /// before then are judged, since the inbox can't know about anything newer (a brand-new item
+    /// would look gone, a snoozed item's re-alert would look still snoozed).
+    static func sweep(_ items: [ServerItem], askedAt: Date) async {
         let byId = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let center = UNUserNotificationCenter.current()
+        let cutoff = askedAt.addingTimeInterval(-snapshotMargin)
         var gone: [String] = []
-        for n in await center.deliveredNotifications() {
+        for n in await center.deliveredNotifications() where n.date < cutoff {
             guard let info = info(n) else { continue }
             if let listed = info["items"] as? [[String: Any]] {
                 // A summary: over once every entry it lists is. Held replies are listed too (marked
@@ -58,14 +62,19 @@ enum NotificationCleanup {
         // seen_at is the server's clock, the delivery date the device's, so only a margin counts. A
         // reply's is wide (an unread reply cleared is the worse mistake); an alert's is a few seconds,
         // so opening the item elsewhere straight after it arrived still clears it.
+        // For an alert, seen_at counts only if it's at or after the item's last change (both server
+        // clock): it was seen as it is now, whatever the device's clock says.
         if let seen = item.seenAt.flatMap(date),
-           seen >= deliveredAt.addingTimeInterval(reply ? replySkewMargin : alertSkewMargin) { return true }
+           seen >= deliveredAt.addingTimeInterval(reply ? replySkewMargin : alertSkewMargin),
+           reply || date(item.updatedAt).map({ seen >= $0 }) ?? false { return true }
         return !reply && item.state != .open
     }
 
     /// How much later than a notification's delivery the server's seen_at must be to count.
     private static let replySkewMargin: TimeInterval = 120
     private static let alertSkewMargin: TimeInterval = 5
+    /// Notifications delivered this close to the inbox request are left for the next sweep.
+    private static let snapshotMargin: TimeInterval = 2
 
     private static let isoFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
