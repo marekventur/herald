@@ -121,14 +121,13 @@ struct InboxProvider: TimelineProvider {
     static func load() async -> InboxEntry {
         let setUp = InboxEntry(date: Date(), snapshot: .message("Open Herald to set up"))
         guard let link = SetupStore.load() else {
-            InboxCache.delete()
+            InboxCache.standard.delete()
             return setUp
         }
         let client = HeraldClient(link)
         do {
             let asked = Date()
-            let inbox = try await client.inbox(updating: InboxCache.load(for: link)?.inbox)
-            InboxCache.save(inbox, for: link)
+            let inbox = try await InboxCache.standard.sync(client, for: link)
             // A changed account key means the phone has to be set up again (the app says so too).
             if let fp = inbox.keyFingerprint, fp != client.key.fingerprint { return setUp }
             // Woken by the server's widget push when something changed elsewhere: notifications for

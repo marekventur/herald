@@ -34,7 +34,7 @@ final class AppModel: ObservableObject {
 
     /// Start with the list from last time, until the first refresh is in.
     private init() {
-        guard let link, let cached = InboxCache.load(for: link) else { return }
+        guard let link, let cached = InboxCache.standard.load(for: link) else { return }
         synced = cached.inbox
         items = Self.list(cached.inbox, HeraldClient(link))
         lastSynced = cached.savedAt
@@ -350,7 +350,7 @@ final class AppModel: ObservableObject {
             let inbox = try await client.inbox(updating: synced)
             guard self.link == link, !Task.isCancelled else { return } // the old pairing's items, or a replaced refresh's
             synced = inbox
-            InboxCache.save(inbox, for: link)
+            InboxCache.standard.save(inbox, for: link)
             items = Self.list(inbox, client)
             replies.update(with: items.map(\.server))
             saveReplies() // also redraws the widget
@@ -369,6 +369,12 @@ final class AppModel: ObservableObject {
         } catch where self.link != link || Task.isCancelled {
             // The old pairing's failure, or a replaced refresh's: nothing to say about this one.
         } catch let e as APIError where e.isUnauthorized {
+            // Removed (a lost phone, say): what it had goes too, here and at the next launch.
+            InboxCache.standard.delete()
+            synced = nil
+            items = []
+            updateBadge()
+            lastSynced = nil
             staleSince = nil
             error = "This \(ThisDevice.noun) was removed from the account. Set it up again with herald device add."
         } catch let e as URLError where e.code == .cancelled {
@@ -579,7 +585,7 @@ final class AppModel: ObservableObject {
         me = nil
         items = []
         synced = nil
-        InboxCache.delete()
+        InboxCache.standard.delete()
         clearReplies()
         #if os(macOS)
         drafts = [:]

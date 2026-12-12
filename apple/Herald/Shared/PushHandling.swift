@@ -76,6 +76,9 @@ enum HeraldNotifications {
     /// Leaves the content untouched if anything is missing (the generic text still shows).
     static func decorate(_ content: UNMutableNotificationContent) async {
         defer { HeraldWidgets.reloadAll() } // also covers decorateSummary
+        // Only summaries use the extension's stored inbox, and they may be rare: on every push, drop it
+        // if it's old (load does) or the app was reset.
+        if let link = SetupStore.load() { _ = InboxCache.standard.load(for: link) } else { InboxCache.standard.delete() }
         if let summary = content.userInfo["herald"] as? [String: Any], summary["summary"] != nil {
             await decorateSummary(content, summary)
             return
@@ -162,8 +165,7 @@ enum HeraldNotifications {
         guard let link = SetupStore.load() else { return }
         let ids = Set((summary["items"] as? [[String: Any]] ?? []).compactMap { ($0["id"] as? NSNumber)?.intValue })
         let client = HeraldClient(link)
-        guard !ids.isEmpty, let inbox = try? await client.inbox(updating: InboxCache.load(for: link)?.inbox) else { return }
-        InboxCache.save(inbox, for: link)
+        guard !ids.isEmpty, let inbox = try? await InboxCache.standard.sync(client, for: link) else { return }
         let items = inbox.items.filter { ids.contains($0.id) && $0.state.isOpen }.map(client.decrypt)
         guard !items.isEmpty else { return }
         let lines = items.prefix(4).map { item -> String in
