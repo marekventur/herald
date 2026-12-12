@@ -55,9 +55,11 @@ public struct ServerItem: Codable, Equatable, Identifiable, Sendable {
     public var answer: ServerAnswer?
     /// The conversation, oldest first. Missing from servers before conversations.
     public var messages: [ServerMessage]?
+    /// The version of this item as the inbox sync gave it (nil from anything else).
+    public var etag: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, agent, envelope, preview, priority, state, revision, answer, messages
+        case id, agent, envelope, preview, priority, state, revision, answer, messages, etag
         case keyId = "key_id"
         case contentMac = "content_mac"
         case notifyAt = "notify_at"
@@ -271,12 +273,34 @@ public struct HeraldClient: Sendable {
 
     // Inbox
 
-    /// Open items plus those closed in the last 7 days; with `since`, everything changed after it (deletions too).
-    public func inbox(since: String? = nil) async throws -> Inbox {
-        var path = "/v1/inbox"
-        if let since, let q = since.addingPercentEncoding(withAllowedCharacters: .alphanumerics) { path += "?since=\(q)" }
-        return try await call("GET", path)
+    /// Open items plus those closed in the last 7 days. The app uses `inbox(updating:)`.
+    public func inbox() async throws -> Inbox {
+        try await call("GET", "/v1/inbox")
     }
+
+    /// The full inbox, downloading only what changed since `old` (an earlier result of this, as it
+    /// was: the merge relies on it).
+    public func inbox(updating old: Inbox?) async throws -> Inbox {
+        // Without an etag, or past what fits in a request, an item is simply downloaded again.
+        let base = (old?.items ?? []).filter { $0.etag != nil }.suffix(Self.maxKnown)
+        struct Body: Encodable { let known: [String: String] }
+        struct Changes: Decodable {
+            let items: [ServerItem]
+            let gone: [Int]
+            let badge: Int
+            let key_fingerprint: String?
+            let server_time: String
+        }
+        let known = Dictionary(base.map { (String($0.id), $0.etag!) }, uniquingKeysWith: { _, b in b })
+        let changes: Changes = try await send("POST", "/v1/inbox/sync", body: JSONEncoder().encode(Body(known: known)), isRead: true)
+        var byId = Dictionary(base.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
+        for id in changes.gone { byId[id] = nil }
+        for item in changes.items { byId[item.id] = item }
+        return Inbox(items: byId.values.sorted { $0.id < $1.id }, badge: changes.badge,
+                     keyFingerprint: changes.key_fingerprint, serverTime: changes.server_time)
+    }
+
+    private static let maxKnown = 2000
 
     public func item(_ id: Int) async throws -> ServerItem {
         struct R: Decodable { let item: ServerItem }
@@ -399,7 +423,9 @@ public struct HeraldClient: Sendable {
 
     private static let retryable: Set<URLError.Code> = [.timedOut, .networkConnectionLost, .cannotConnectToHost]
 
-    private func send<T: Decodable>(_ method: String, _ path: String, body: Data?) async throws -> T {
+    /// `isRead`: a POST that changes nothing, so it gets a read's short timeout and its retry.
+    private func send<T: Decodable>(_ method: String, _ path: String, body: Data?, isRead: Bool = false) async throws -> T {
+        let isRead = isRead || method == "GET"
         guard let url = URL(string: path, relativeTo: server) else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -409,11 +435,11 @@ public struct HeraldClient: Sendable {
             req.httpBody = body
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        req.timeoutInterval = method == "GET" ? 15 : 30
+        req.timeoutInterval = isRead ? 15 : 30
         let data: Data, response: HTTPURLResponse
         do {
             (data, response) = try await transport.send(req)
-        } catch let e as URLError where method == "GET" && Self.retryable.contains(e.code) {
+        } catch let e as URLError where isRead && Self.retryable.contains(e.code) {
             // After the app has been suspended, the pooled connection is often dead (a cellular NAT
             // forgot it) and the first request hangs on it until it times out. A second attempt gets a
             // fresh connection. Reads only: a write might have arrived.

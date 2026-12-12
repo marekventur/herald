@@ -187,7 +187,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        Task { await AppModel.shared.refreshAfterChange() }
+        Task { await AppModel.shared.refreshAfterNotification() }
         completionHandler([.banner, .list, .sound, .badge])
     }
 }
@@ -252,7 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        Task { await AppModel.shared.refreshAfterChange() }
+        Task { await AppModel.shared.refreshAfterNotification() }
         completionHandler([.banner, .list, .sound, .badge])
     }
 }

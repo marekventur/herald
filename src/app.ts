@@ -302,9 +302,10 @@ export function createApp(herald: Herald, opts: { bodyDeadlineMs?: number } = {}
   device.get("/devices/me", (req, res) => res.json(herald.me(deviceOf(req))));
   device.patch("/devices/me", (req, res) => res.json({ device: herald.updateDevice(deviceOf(req), req.body ?? {}) }));
   device.get("/inbox", async (req, res) => {
-    const since = req.query.since ? Date.parse(String(req.query.since)) : undefined;
-    if (since !== undefined && Number.isNaN(since)) throw new HttpError(400, "invalid", "since must be ISO-8601");
-    await sendGzipped(req, res, herald.inbox(deviceOf(req), since));
+    await sendGzipped(req, res, herald.inbox(deviceOf(req)));
+  });
+  device.post("/inbox/sync", async (req, res) => {
+    await sendGzipped(req, res, herald.syncInbox(deviceOf(req), (req.body ?? {}).known));
   });
   device.get("/inbox/:id", (req, res) => res.json({ item: herald.itemDetail(deviceOf(req), Number(req.params.id)) }));
   device.get("/inbox/:id/images/:imageId", (req, res) => {

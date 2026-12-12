@@ -94,6 +94,5 @@ describe("request handling (security review L1, L2, I2)", () => {
     assert.equal(items.length, 3);
     assert.ok(items.every((i: any) => i.envelope && !("preview" in i)));
     assert.ok((await h.req("GET", `/v1/inbox/${items[0].id}`, device.token)).body.item.preview, "the single item has it");
-    assert.equal((await fetch(`${h.base}/v1/inbox?since=nope`, { headers: { authorization: `Bearer ${device.token}` } })).status, 400);
   });
 });
