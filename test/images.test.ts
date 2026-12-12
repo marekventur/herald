@@ -27,6 +27,11 @@ function jpeg(w: number, hgt: number): Buffer {
   return Buffer.concat([Buffer.from([0xff, 0xd8]), app0, sof, crypto.randomBytes(100)]);
 }
 
+/** The inbox leaves previews out; the single item has it. */
+async function previewOf(phone: { token: string }, itemId: number) {
+  return (await h.req("GET", `/v1/inbox/${itemId}`, phone.token)).body.item.preview;
+}
+
 async function fetchImage(phone: { token: string }, itemId: number, imageId: string) {
   return h.req("GET", `/v1/inbox/${itemId}/images/${imageId}`, phone.token);
 }
@@ -83,7 +88,7 @@ describe("images", () => {
     assert.throws(() => e2e.openBytes(h.keys, e2e.aad.image("reports", other.raw.key_id, content.images[0].id), env), /authentication/);
 
     // The preview carries the first image, for the notification.
-    const preview = e2e.open(h.keys, e2e.aad.preview("reports", raw.key_id), raw.preview);
+    const preview = e2e.open(h.keys, e2e.aad.preview("reports", raw.key_id), await previewOf(device, raw.id));
     assert.equal(preview.image.id, content.images[0].id);
   });
 
@@ -104,7 +109,7 @@ describe("images", () => {
 
     await h.post(agent, "p", { title: "Private chart", private: true, images: [{ data: a }] });
     const p = await h.phoneItem(device, "reports", "p");
-    assert.equal(e2e.open(h.keys, e2e.aad.preview("reports", p.raw.key_id), p.raw.preview).image, null, "not on the lock screen");
+    assert.equal(e2e.open(h.keys, e2e.aad.preview("reports", p.raw.key_id), await previewOf(device, p.raw.id)).image, null, "not on the lock screen");
     assert.equal(p.content.images.length, 1, "but in the app");
   });
 

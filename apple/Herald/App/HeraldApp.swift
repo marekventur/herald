@@ -16,6 +16,7 @@ struct HeraldApp: App {
     #endif
     @StateObject private var model = AppModel.shared
     @Environment(\.scenePhase) private var scenePhase
+    @State private var wasInBackground = false
 
     var body: some Scene {
         #if os(macOS)
@@ -82,7 +83,15 @@ struct HeraldApp: App {
             Text(model.refusedPairing ?? "")
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await model.refresh() } }
+            switch phase {
+            case .background: wasInBackground = true
+            case .active:
+                // A refresh from before the app was suspended may hang on a dead connection.
+                let resumed = wasInBackground
+                wasInBackground = false
+                Task { if resumed { await model.refreshAfterChange() } else { await model.refresh() } }
+            default: break
+            }
         }
     }
 }
@@ -168,7 +177,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let delivered = response.notification.date
         Task {
             _ = await HeraldNotifications.handle(response)
-            await AppModel.shared.refresh()
+            await AppModel.shared.refreshAfterChange()
             // Acting on a reply's notification means it was seen.
             if let reply { await MainActor.run { AppModel.shared.markRepliesSeen(reply, messageId: replyMessage, deliveredAt: delivered) } }
             if let tapped { await MainActor.run { AppModel.shared.open(itemId: tapped) } }
@@ -178,7 +187,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        Task { await AppModel.shared.refresh() }
+        Task { await AppModel.shared.refreshAfterChange() }
         completionHandler([.banner, .list, .sound, .badge])
     }
 }
@@ -233,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let delivered = response.notification.date
         Task {
             _ = await HeraldNotifications.handle(response)
-            await AppModel.shared.refresh()
+            await AppModel.shared.refreshAfterChange()
             // Acting on a reply's notification means it was seen.
             if let reply { await MainActor.run { AppModel.shared.markRepliesSeen(reply, messageId: replyMessage, deliveredAt: delivered) } }
             if let tapped { await MainActor.run { AppModel.shared.open(itemId: tapped) } }
@@ -243,7 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        Task { await AppModel.shared.refresh() }
+        Task { await AppModel.shared.refreshAfterChange() }
         completionHandler([.banner, .list, .sound, .badge])
     }
 }

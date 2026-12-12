@@ -130,7 +130,9 @@ struct LiveServerTests {
         let items = inbox.items.map(c.decrypt)
         let q = try #require(items.first { $0.content?.title == env["HERALD_LIVE_TITLE"] })
         let content = try #require(q.content)
-        let preview = try c.openPreview(try #require(q.server.preview), agent: q.server.agent, keyId: q.server.keyId)
+        #expect(q.server.preview == nil, "the list leaves it out")
+        let sealedPreview = try await c.item(q.server.id).preview
+        let preview = try c.openPreview(try #require(sealedPreview), agent: q.server.agent, keyId: q.server.keyId)
         #expect(preview.mac == content.mac)
         if let sha = env["HERALD_LIVE_IMAGE_SHA"] {
             let image = try #require(content.images?.first)

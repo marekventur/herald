@@ -1188,7 +1188,11 @@ export class Herald {
             .all(device.account_id, since) as (ItemRow & { agent_name: string })[]);
     const account = this.account(device.account_id);
     return {
-      items: rows.map((r) => ({ ...this.itemJson(r, r.agent_name), seen_at: iso(r.seen_at) })),
+      items: rows.map((r) => {
+        // The preview is for pushes; the list has the whole envelope. It was a quarter of the download.
+        const { preview: _preview, ...item } = this.itemJson(r, r.agent_name);
+        return { ...item, seen_at: iso(r.seen_at) };
+      }),
       badge: this.badge(device.account_id),
       key_fingerprint: account.key_fingerprint,
       server_time: iso(now),

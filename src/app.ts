@@ -1,3 +1,5 @@
+import { promisify } from "node:util";
+import zlib from "node:zlib";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { BAD_TOKENS_PER_MINUTE, BODY_DEADLINE_MS, CLOSES_PER_MINUTE, BODY_LIMIT, HttpError, ITEM_BODY_LIMIT, MAX_WAITS_PER_TOKEN, MESSAGE_BODY_LIMIT, TIERS } from "./model.ts";
 import type { Auth, Herald } from "./service.ts";
@@ -96,6 +98,17 @@ function intParam(v: unknown, name: string): number | undefined {
   const n = Number(v);
   if (!Number.isInteger(n) || n < 0) throw new HttpError(400, "invalid", `${name} must be a non-negative integer`);
   return n;
+}
+
+const gzip = promisify(zlib.gzip);
+
+/** JSON, gzipped if the client takes it. For the inbox: big, and often fetched over a phone's connection. */
+async function sendGzipped(req: Request, res: Response, value: unknown) {
+  const body = Buffer.from(JSON.stringify(value));
+  res.vary("Accept-Encoding").type("json");
+  if (body.length < 1024 || !req.acceptsEncodings("gzip")) return void res.send(body);
+  const zipped = await gzip(body);
+  res.set("Content-Encoding", "gzip").send(zipped);
 }
 
 function optString(v: unknown, field: string, max: number): string | null {
@@ -288,10 +301,10 @@ export function createApp(herald: Herald, opts: { bodyDeadlineMs?: number } = {}
   device.use(requireAuth(herald, "device", bad), storageFloor, bodyAfterAuth);
   device.get("/devices/me", (req, res) => res.json(herald.me(deviceOf(req))));
   device.patch("/devices/me", (req, res) => res.json({ device: herald.updateDevice(deviceOf(req), req.body ?? {}) }));
-  device.get("/inbox", (req, res) => {
+  device.get("/inbox", async (req, res) => {
     const since = req.query.since ? Date.parse(String(req.query.since)) : undefined;
     if (since !== undefined && Number.isNaN(since)) throw new HttpError(400, "invalid", "since must be ISO-8601");
-    res.json(herald.inbox(deviceOf(req), since));
+    await sendGzipped(req, res, herald.inbox(deviceOf(req), since));
   });
   device.get("/inbox/:id", (req, res) => res.json({ item: herald.itemDetail(deviceOf(req), Number(req.params.id)) }));
   device.get("/inbox/:id/images/:imageId", (req, res) => {
