@@ -246,7 +246,12 @@ The server's unsealed `content_mac` is never used for this. **A stale answer is 
 - `GET /v1/events/wait?after=<id>&timeout=<seconds>`: same, but blocks until at least one event exists or `timeout`
   passes (max 120 s, default 60). Returns `{"events": []}` on timeout. At most 4 at once per token (429 beyond).
   Revoking the agent wakes its waits, which then answer 401.
-- `POST /v1/events/ack` `{"through": <id>}`: acks every event up to and including `id`. Never moves backwards.
+- Both take `agents=<name>,<name>`: the events of exactly those agents (include your own name to get yours too), in id
+  order, each with an `agent` field; the response also echoes `agents`. Any name but your own needs `read_all` (403
+  without it, 404 if there is no such agent). This only reads: it never acks, moves another agent's cursor or marks a
+  message `seen`. Without `after`, each agent's events start after its own `acked_through`, so pass the last `id` you
+  got as `after` to keep your place. The response's `acked_through` is always your own.
+- `POST /v1/events/ack` `{"through": <id>}`: acks every one of this agent's own events up to and including `id`. Never moves backwards.
 
 ### `GET /v1/whoami`
 

@@ -66,7 +66,7 @@ function refuseSecret(what) {
   );
 }
 const VALUED = new Set([
-  "ack-through", "agent", "as", "body", "body-file", "due", "expires", "group", "import", "key", "kind", "notify-at",
+  "ack-through", "agent", "agents", "as", "body", "body-file", "due", "expires", "group", "import", "key", "kind", "notify-at",
   "priority", "priority-cap", "recommend", "since", "state", "tier", "timeout", "title", "url",
 ]);
 
@@ -360,11 +360,25 @@ function decryptItem(ring, item) {
   };
 }
 
+/** `--agents a,b` as a query parameter, or "". */
+function agentsQuery(flags) {
+  if (flags.agents === undefined) return "";
+  if (!flags.agents.split(",").some((n) => n.trim())) throw new CliError("--agents needs agent names: a,b", EXIT.usage);
+  return `&agents=${enc(flags.agents)}`;
+}
+
+/** A server from before --agents ignores it and would silently cover this agent only. */
+function checkAgents(flags, r) {
+  if (flags.agents !== undefined && !r.agents) throw new CliError("this server doesn't support --agents; update it", EXIT.other);
+}
+
 /** Server events → what the agent sees: the item's key, and the answer decrypted and checked. */
 async function decryptEvents(flags, token, ring, me, events) {
   const out = [];
   for (const e of events) {
-    const local = readState(me.agent, e.key_id);
+    const agent = e.agent ?? me.agent; // named only with --agents
+    const other = agent !== me.agent;
+    const local = readState(agent, e.key_id);
     let key = local?.key ?? null;
     let sealed = null;
     if (e.type === "answered" || !key) {
@@ -372,15 +386,16 @@ async function decryptEvents(flags, token, ring, me, events) {
       // answer (see judgeStale), and for the key's name when this machine has
       // no record of it (posted elsewhere, or the state file was lost).
       try {
-        const r = await api(flags, token, "GET", `/v1/items/${e.key_id}`);
+        const r = await api(flags, token, "GET", `/v1/items/${e.key_id}${other ? `?agent=${enc(agent)}` : ""}`);
         if (r.item.envelope) {
-          const c = openAny(ring, aad.item(me.agent, e.key_id), r.item.envelope);
+          const c = openAny(ring, aad.item(agent, e.key_id), r.item.envelope);
           sealed = c.mac ?? null;
           if (!key && c.key) {
             key = c.key;
             // Remember the name only. The version stays unknown locally, so a
-            // later answer is still judged against the sealed copy.
-            writeState(me.agent, e.key_id, { key, from: "server" });
+            // later answer is still judged against the sealed copy. Another
+            // agent's records are its own to write.
+            if (!other) writeState(agent, e.key_id, { key, from: "server" });
           }
         }
       } catch {
@@ -388,14 +403,14 @@ async function decryptEvents(flags, token, ring, me, events) {
         // acked. Without a sealed version an answer can only come out stale.
       }
     }
-    const ev = { id: e.id, key, ...(key ? {} : { key_id: e.key_id }), type: e.type, at: e.at, device: e.device };
-    if (e.type === "answered") Object.assign(ev, decryptAnswer(ring, me.agent, e.key_id, e.answer, { local: local?.content_mac, sealed, pending: !!local?.pending_ask }));
+    const ev = { id: e.id, ...(e.agent ? { agent: e.agent } : {}), key, ...(key ? {} : { key_id: e.key_id }), type: e.type, at: e.at, device: e.device };
+    if (e.type === "answered") Object.assign(ev, decryptAnswer(ring, agent, e.key_id, e.answer, { local: local?.content_mac, sealed, pending: !!local?.pending_ask }));
     if (e.type === "snoozed") ev.until = e.until;
     if (e.type === "message") {
       if (!e.message?.envelope) ev.content_deleted = true;
       else {
         try {
-          ev.text = openAny(ring, aad.message(me.agent, e.key_id, "human", e.message.message_id), e.message.envelope).text;
+          ev.text = openAny(ring, aad.message(agent, e.key_id, "human", e.message.message_id), e.message.envelope).text;
         } catch (err) {
           ev.error = err.code ?? "undecryptable";
         }
@@ -695,8 +710,9 @@ const COMMANDS = {
     const token = agentToken(flags);
     const me = await whoami(flags, token);
     const ring = keyring();
-    const q = flags.since !== undefined ? `?after=${enc(flags.since)}` : "";
-    const r = await api(flags, token, "GET", `/v1/events${q}`);
+    const q = (flags.since !== undefined ? `&after=${enc(flags.since)}` : "") + agentsQuery(flags);
+    const r = await api(flags, token, "GET", `/v1/events${q.replace("&", "?")}`);
+    checkAgents(flags, r);
     // Always JSON: this is for scripts.
     process.stdout.write(JSON.stringify(await decryptEvents(flags, token, ring, me, r.events)) + "\n");
   },
@@ -714,11 +730,14 @@ const COMMANDS = {
    * Never acks on delivery: ack with `herald ack ID` or the next call's
    * --ack-through, once the events have been acted on. On --timeout, prints [].
    * stdout carries the JSON array and nothing else.
+   * With --agents (read_all), the named agents' events, each with its `agent`.
+   * Those are only read, so keep your place with --since; acks stay your own.
    */
   async wait({ flags }) {
     const token = agentToken(flags);
     const ring = keyring();
     const me = await whoami(flags, token);
+    const agents = agentsQuery(flags);
     if (flags["ack-through"] !== undefined) {
       const id = Number(flags["ack-through"]);
       if (!Number.isInteger(id) || id < 0) throw new CliError("--ack-through needs an event id", EXIT.usage);
@@ -738,7 +757,8 @@ const COMMANDS = {
       const left = Math.ceil((deadline - Date.now()) / 1000);
       const slice = Math.max(0, Math.min(left, 110));
       try {
-        const r = await api(flags, token, "GET", `/v1/events/wait?timeout=${slice}${after}`, undefined, { timeoutMs: (slice + 30) * 1000 });
+        const r = await api(flags, token, "GET", `/v1/events/wait?timeout=${slice}${after}${agents}`, undefined, { timeoutMs: (slice + 30) * 1000 });
+        checkAgents(flags, r);
         backoff = 1000;
         if (r.events.length > 0 || Date.now() >= deadline) {
           process.stdout.write(JSON.stringify(await decryptEvents(flags, token, ring, me, r.events)) + "\n");
@@ -1022,12 +1042,15 @@ Agent commands (token: HERALD_TOKEN, or ~/.config/herald/$HERALD_AGENT.token, or
   herald delete K                                      wipe its content from the server now
   herald list [--open | --state S] [--all | --agent NAME]
   herald get K [--agent NAME]
-  herald wait [--timeout SECONDS] [--ack-through ID] [--since ID]
+  herald wait [--timeout SECONDS] [--ack-through ID] [--since ID] [--agents A,B]
                                                        JSON array of unacked events (after ID); [] on timeout,
-                                                       exit 7 if the server was unreachable at the deadline
+                                                       exit 7 if the server was unreachable at the deadline.
+                                                       --agents: these agents' events, each with its "agent" (others
+                                                       need a read_all token). Never acks theirs: pass the last id
+                                                       as --since. --ack-through is for your own events only
   herald ack ID                                        ack every event up to and including ID
   herald reply KEY "TEXT" [--done|--dismiss]           a message under an item; optionally close it with it
-  herald events [--since ID]                           poll; does not ack
+  herald events [--since ID] [--agents A,B]            poll; does not ack
   herald whoami
   herald test                                          a synthetic question, to check a device
 

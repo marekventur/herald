@@ -830,7 +830,7 @@ export class Herald {
   }
 
   private requireReadAll(agent: AgentRow, readAll: boolean, name: string): AgentRow {
-    if (!readAll) throw new HttpError(403, "forbidden", "this token may only read its own agent's items");
+    if (!readAll) throw new HttpError(403, "forbidden", "this token may only read its own agent's items and events");
     return this.agentByName(agent.account_id, name);
   }
 
@@ -926,21 +926,25 @@ export class Herald {
   // Events (agent side): at-least-once, acked explicitly
   // ======================================================================
 
-  private agentEvents(agentId: number, after: number, limit = 200) {
+  /** Events after each agent's own cursor, in id order (ids are shared by all agents). `label` names each event's agent. */
+  private agentEvents(from: { agent: AgentRow; after: number }[], label: boolean, limit = 200) {
+    const names = new Map(from.map((f) => [f.agent.id, f.agent.name]));
     const rows = this.db
       .prepare(
         `SELECT e.*, i.key_id AS item_key_id, i.content_mac AS item_content_mac, i.revision AS item_revision
          FROM events e JOIN items i ON i.id = e.item_id
-         WHERE e.agent_id = ? AND e.id > ? AND e.type IN (${AGENT_VISIBLE.map(() => "?").join(",")})
+         WHERE (${from.map(() => "(e.agent_id = ? AND e.id > ?)").join(" OR ")})
+           AND e.type IN (${AGENT_VISIBLE.map(() => "?").join(",")})
          ORDER BY e.id LIMIT ?`
       )
-      .all(agentId, after, ...AGENT_VISIBLE, limit) as (EventRow & {
+      .all(...from.flatMap((f) => [f.agent.id, f.after]), ...AGENT_VISIBLE, limit) as (EventRow & {
       item_key_id: string;
       item_content_mac: string | null;
       item_revision: number;
     })[];
     return rows.map((e) => ({
       id: e.id,
+      ...(label ? { agent: names.get(e.agent_id) } : {}),
       key_id: e.item_key_id,
       type: e.type,
       at: iso(e.at),
@@ -955,9 +959,29 @@ export class Herald {
     }));
   }
 
-  events(agent: AgentRow, after?: number) {
-    const cursor = after ?? this.ackedThrough(agent.id);
-    return { events: this.agentEvents(agent.id, cursor), acked_through: this.ackedThrough(agent.id) };
+  /**
+   * The agents whose events to read: the caller's own, or those named in
+   * `agents` (comma-separated), which needs read_all for any but its own.
+   */
+  eventAgents(agent: AgentRow, readAll: boolean, agents: unknown): AgentRow[] | undefined {
+    if (agents === undefined) return undefined;
+    const names = typeof agents === "string" ? [...new Set(agents.split(",").map((n) => n.trim()).filter(Boolean))] : [];
+    if (names.length === 0) throw new HttpError(400, "invalid", "agents must be agent names separated by commas");
+    return names.map((n) => (n === agent.name ? agent : this.requireReadAll(agent, readAll, n)));
+  }
+
+  /**
+   * Only reads: no cursor moves, whoever's events they are. With `agents`,
+   * events carry their agent's name; without `after`, each agent's start after
+   * its own ack. `acked_through` is always the caller's.
+   */
+  events(agent: AgentRow, after?: number, agents?: AgentRow[]) {
+    const from = (agents ?? [agent]).map((a) => ({ agent: a, after: after ?? this.ackedThrough(a.id) }));
+    return {
+      events: this.agentEvents(from, agents !== undefined),
+      acked_through: this.ackedThrough(agent.id),
+      ...(agents ? { agents: agents.map((a) => a.name) } : {}),
+    };
   }
 
   private ackedThrough(agentId: number): number {
@@ -976,22 +1000,24 @@ export class Herald {
   }
 
   /** Long-poll: resolves as soon as there is at least one event after the cursor, or on timeout. */
-  async waitEvents(agent: AgentRow, after: number | undefined, timeoutMs: number, signal?: AbortSignal) {
+  async waitEvents(agent: AgentRow, after: number | undefined, timeoutMs: number, signal?: AbortSignal, agents?: AgentRow[]) {
     const timeout = Math.max(0, Math.min(timeoutMs, WAIT_MAX_MS));
-    const first = this.events(agent, after);
+    const first = this.events(agent, after, agents);
     if (first.events.length > 0 || timeout === 0) return first;
+    // The caller's own channel too, always: revoking it must end the wait.
+    const channels = new Set([agent, ...(agents ?? [])].map((a) => `agent:${a.id}`));
     await new Promise<void>((resolve) => {
       const done = () => {
         clearTimeout(timer);
-        this.bus.off(`agent:${agent.id}`, done);
+        for (const c of channels) this.bus.off(c, done);
         signal?.removeEventListener("abort", done);
         resolve();
       };
       const timer = setTimeout(done, timeout);
-      this.bus.on(`agent:${agent.id}`, done);
+      for (const c of channels) this.bus.on(c, done);
       signal?.addEventListener("abort", done);
     });
-    return this.events(agent, after);
+    return this.events(agent, after, agents);
   }
 
   // ======================================================================
