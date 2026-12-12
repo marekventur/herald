@@ -54,7 +54,7 @@ export const MIGRATIONS: string[] = [
     agent_id     INTEGER NOT NULL REFERENCES agents(id),
     token_hash   TEXT NOT NULL UNIQUE,
     label        TEXT,
-    read_all     INTEGER NOT NULL DEFAULT 0,   -- may read every agent's items (never events)
+    read_all     INTEGER NOT NULL DEFAULT 0,   -- may read every agent's items and events (never ack them)
     created_at   INTEGER NOT NULL,
     last_used_at INTEGER,
     revoked_at   INTEGER

@@ -172,6 +172,38 @@ test("device add: the setup link carries URL, id, secret and key; the phone acti
   assert.equal((await json(["device", "list"])).find((x: any) => x.id === d.id).status, "active");
 });
 
+test("wait --agents: another agent's message and answer, decrypted and labelled, and still the owner's to ack", async () => {
+  await json(["agent", "add", "ops"]);
+  await json(["post", "--as", "ops", "--key", "reboot", "--title", "Reboot tonight?", "--option", "y:Yes", "--option", "n:No"]);
+  const before = Math.max(0, ...JSON.parse((await run(["events", "--since", "0"])).stdout).map((e: any) => e.id));
+  const shown = await phone.item(/Reboot tonight/);
+  assert.equal((await phone.say(shown, "after 2am please")).status, 200);
+  assert.equal((await phone.answer(shown, "y")).status, 200);
+  // As on another machine: without the owner's local records the key's name comes from the sealed item.
+  const state = path.join(cfg, "state", "ops");
+  assert.ok(fs.existsSync(state));
+  fs.renameSync(state, state + ".away");
+  try {
+    for (const cmd of [["wait", "--timeout", "5"], ["events"]]) {
+      const r = await run([...cmd, "--agents", "hos,ops", "--since", String(before)]);
+      assert.equal(r.code, 0, r.stderr);
+      const events = JSON.parse(r.stdout);
+      assert.deepEqual(events.map((e: any) => [e.agent, e.key, e.type]), [["ops", "reboot", "message"], ["ops", "reboot", "answered"]]);
+      assert.equal(events[0].text, "after 2am please");
+      assert.equal(events[1].option_id, "y");
+      assert.ok(!fs.existsSync(state), "the other agent's local records are not written");
+    }
+  } finally {
+    fs.renameSync(state + ".away", state);
+  }
+  const own = JSON.parse((await run(["wait", "--as", "ops", "--timeout", "5"])).stdout);
+  assert.equal(own.length, 2, "nothing was acked");
+  assert.ok(!("agent" in own[0]));
+  const denied = await run(["wait", "--as", "ops", "--agents", "hos", "--timeout", "5"]);
+  assert.equal(denied.code, 3, denied.stderr);
+  assert.equal((await run(["wait", "--agents", ",", "--timeout", "1"])).code, 2);
+});
+
 test("post → stale answer → wait decrypts it and flags it stale → ack", async () => {
   const yesNo = ["--option", "yes:Yes", "--option", "no:No"];
   const a = await json(["post", "--key", "deploy", "--title", "Deploy build 41?", ...yesNo]);

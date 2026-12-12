@@ -45,6 +45,7 @@ herald post --key apple-payout-bic --title "Confirm the new BIC?" \
   --link Gmail=https://mail.google.com/… --group Decisions --due +1d
 
 herald wait --timeout 3600            # → [{"id":17,"key":"apple-payout-bic","type":"answered","option_id":"yes","stale":false,…}]
+herald wait --agents assistant,ops --since 17   # with a read_all token: several agents' events, read only
 herald ack 17                         # only after acting on it; or: herald wait --ack-through 17
 
 herald reply ralf-draft "Shortened it; same options."   # a message under the item (the human can write too)

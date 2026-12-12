@@ -214,7 +214,8 @@ export function createApp(herald: Herald, opts: { bodyDeadlineMs?: number } = {}
     res.json({ item: herald.deleteItem(agentOf(req).agent, req.params.keyId, { ifUntouched: true }) });
   });
   agent.get("/events", (req, res) => {
-    res.json(herald.events(agentOf(req).agent, intParam(req.query.after, "after")));
+    const a = agentOf(req);
+    res.json(herald.events(a.agent, intParam(req.query.after, "after"), herald.eventAgents(a.agent, a.readAll, req.query.agents)));
   });
   agent.get("/events/wait", async (req, res, next) => {
     const token = bearer(req);
@@ -227,7 +228,9 @@ export function createApp(herald: Herald, opts: { bodyDeadlineMs?: number } = {}
       const timeout = intParam(req.query.timeout, "timeout") ?? 60;
       const ctrl = new AbortController();
       res.on("close", () => ctrl.abort());
-      const out = await herald.waitEvents(agentOf(req).agent, intParam(req.query.after, "after"), timeout * 1000, ctrl.signal);
+      const a = agentOf(req);
+      const agents = herald.eventAgents(a.agent, a.readAll, req.query.agents);
+      const out = await herald.waitEvents(a.agent, intParam(req.query.after, "after"), timeout * 1000, ctrl.signal, agents);
       // The token may have been revoked while we waited (revoking wakes every wait).
       if (!herald.agentTokenActive(token)) throw new HttpError(401, "unauthorized", "token revoked");
       if (!res.writableEnded && !res.destroyed) res.json(out);
