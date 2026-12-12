@@ -58,6 +58,7 @@ try {
 
   herald("init");
   herald("agent", "add", "hos");
+  herald("agent", "set", "hos", "--tier", "extended"); // the standard tier takes no images
   const { uri } = herald("device", "add", "Swift live test", "--no-wait", "--print-secret");
   const title = "Live test: deploy build 7?";
   // A small real PNG (1x1), attached so the Swift side fetches and verifies an image too.

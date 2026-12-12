@@ -298,25 +298,38 @@ final class AppModel: ObservableObject {
             selection = nil
             #endif
             await requestNotifications()
-            await refresh()
+            await refreshAfterChange()
         } catch {
             self.error = describe(error)
         }
     }
 
+    private lazy var refresher = SharedRefresh { [weak self] in self?.loading = $0 }
+
+    /// Bring the list up to date; joins a refresh already under way.
     func refresh() async {
+        guard link != nil else { return }
+        await refresher.join { await self.fetchInbox() }
+    }
+
+    /// The same after something changed (an action here, a new notification, a new pairing, back from
+    /// the background): a refresh under way may have asked too early, or hang on a dead connection.
+    func refreshAfterChange() async {
+        guard link != nil else { return }
+        await refresher.restart { await self.fetchInbox() }
+    }
+
+    private func fetchInbox() async {
         guard let link, let client else { return }
-        loading = true
-        defer { loading = false }
         do {
             if me == nil {
                 let fetched = try await client.me()
-                guard self.link == link else { return } // paired again or reset meanwhile
+                guard self.link == link, !Task.isCancelled else { return } // paired again, reset or restarted meanwhile
                 me = fetched
             }
             let asked = Date()
             let inbox = try await client.inbox()
-            guard self.link == link else { return } // the old pairing's items: not this one's
+            guard self.link == link, !Task.isCancelled else { return } // the old pairing's items, or a replaced refresh's
             items = inbox.items.filter { $0.state != .deleted }.map(client.decrypt).sorted(by: Self.order)
             replies.update(with: items.map(\.server))
             saveReplies() // also redraws the widget
@@ -328,10 +341,10 @@ final class AppModel: ObservableObject {
                 error = nil
             }
             await NotificationCleanup.sweep(inbox.items, askedAt: asked)
-            guard self.link == link else { return }
+            guard self.link == link, !Task.isCancelled else { return }
             try? await UNUserNotificationCenter.current().setBadgeCount(inbox.badge)
-        } catch where self.link != link {
-            // The old pairing's failure: nothing to say about this one.
+        } catch where self.link != link || Task.isCancelled {
+            // The old pairing's failure, or a replaced refresh's: nothing to say about this one.
         } catch let e as APIError where e.isUnauthorized {
             staleSince = nil
             error = "This \(ThisDevice.noun) was removed from the account. Set it up again with herald device add."
@@ -366,7 +379,7 @@ final class AppModel: ObservableObject {
                                     shownRevision: item.server.revision, shownMac: content.mac, optionId: optionId,
                                     optionLabel: content.options?.first { $0.id == optionId }?.label, text: text,
                                     shownUpdatedAt: item.server.updatedAt)
-            await refresh()
+            await refreshAfterChange()
             return true
         } catch {
             self.error = describe(error)
@@ -380,7 +393,7 @@ final class AppModel: ObservableObject {
         do {
             try await client.sendMessage(text, itemId: item.server.id, agent: item.server.agent, keyId: item.server.keyId,
                                          shownUpdatedAt: item.server.updatedAt)
-            await refresh()
+            await refreshAfterChange()
             return true
         } catch {
             self.error = describe(error)
@@ -400,7 +413,7 @@ final class AppModel: ObservableObject {
         do {
             try await client.act(action, itemId: item.server.id)
             undoOffer = UndoOffer(label: action == .done ? "Marked done" : "Dismissed", before: item.server)
-            await refresh()
+            await refreshAfterChange()
             return true
         } catch {
             undo()
@@ -433,7 +446,7 @@ final class AppModel: ObservableObject {
         } catch {
             self.error = describe(error)
         }
-        await refresh()
+        await refreshAfterChange()
     }
 
     /// Dismiss every item sealed with the old key, at once here, then on the server.
@@ -455,7 +468,7 @@ final class AppModel: ObservableObject {
             return failed
         }
         if let first = failures.first { self.error = describe(first) }
-        await refresh()
+        await refreshAfterChange()
     }
 
     /// Optimistic update: change the item here at once, so a swipe or a tap takes it off the list
@@ -528,7 +541,7 @@ final class AppModel: ObservableObject {
             try await client.snooze(itemId: item.server.id, for: duration)
             let words = ["30m": "30 minutes", "2h": "2 hours", "1d": "a day"]
             undoOffer = UndoOffer(label: "Snoozed for \(words[duration] ?? duration)", before: item.server)
-            await refresh()
+            await refreshAfterChange()
             return true
         } catch {
             undo()

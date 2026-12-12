@@ -74,4 +74,26 @@ describe("request handling (security review L1, L2, I2)", () => {
     const r = await h.req("GET", "/v1/items/%E0%A4%A", agent.token);
     assert.equal(r.status, 400);
   });
+
+  test("the inbox is gzipped for clients that take it, and leaves previews out", async () => {
+    const { agent, device } = await h.setup({ agent: "hos" });
+    const get = (encoding: string) =>
+      fetch(`${h.base}/v1/inbox`, { headers: { authorization: `Bearer ${device.token}`, "accept-encoding": encoding } });
+    assert.equal((await get("gzip")).headers.get("content-encoding"), null, "not worth it for an empty one");
+    for (const k of ["a", "b", "c"]) await h.post(agent, k, { title: `Item ${k}`, body: "Some text. ".repeat(20) });
+    const zipped = await get("gzip, deflate, br");
+    const plain = await get("identity");
+    assert.equal(zipped.headers.get("content-encoding"), "gzip");
+    assert.equal(plain.headers.get("content-encoding"), null);
+    for (const r of [zipped, plain]) {
+      assert.match(r.headers.get("content-type")!, /^application\/json/);
+      assert.match(r.headers.get("vary")!, /accept-encoding/i);
+    }
+    const items = ((await zipped.json()) as any).items;
+    assert.deepEqual(items, ((await plain.json()) as any).items);
+    assert.equal(items.length, 3);
+    assert.ok(items.every((i: any) => i.envelope && !("preview" in i)));
+    assert.ok((await h.req("GET", `/v1/inbox/${items[0].id}`, device.token)).body.item.preview, "the single item has it");
+    assert.equal((await fetch(`${h.base}/v1/inbox?since=nope`, { headers: { authorization: `Bearer ${device.token}` } })).status, 400);
+  });
 });
