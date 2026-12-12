@@ -68,9 +68,9 @@ describe("items", () => {
     assert.equal(d.body.item.envelope, null);
     const leftovers = h.herald.db.prepare("SELECT envelope FROM events WHERE envelope IS NOT NULL").all();
     assert.equal(leftovers.length, 0, "the answer's ciphertext is gone too");
-    // The phone drops it at its next incremental sync.
-    const inc = await h.req("GET", `/v1/inbox?since=${new Date(h.clock.t - 1).toISOString()}`, device.token);
-    assert.equal(inc.body.items[0].state, "deleted");
+    // The phone drops it at its next sync.
+    const id = d.body.item.id;
+    assert.deepEqual((await h.req("POST", "/v1/inbox/sync", device.token, { known: { [id]: "x" } })).body.gone, [id]);
     // Tombstone: a re-post stays closed.
     assert.equal((await h.post(agent, "k", { title: "Q?" })).body.result, "closed");
   });

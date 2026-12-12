@@ -129,16 +129,6 @@ struct APIClientTests {
         #expect(t.requests.count == 2)
     }
 
-    @Test func anOlderServerGetsAFullDownload() async throws {
-        let full = #"{"items":[\#(serverItem())],"badge":1,"key_fingerprint":"\#(v.fingerprint)","server_time":"x"}"#
-        let t = FakeTransport([(404, "{}"), (200, full), (404, "{}"), (200, full)])
-        let c = try client(t)
-        let first = try await c.inbox(updating: nil)
-        #expect(first.items.map(\.id) == [12])
-        #expect(try await c.inbox(updating: first) == first)
-        #expect(t.requests.map { $0.url!.path } == ["/v1/inbox/sync", "/v1/inbox", "/v1/inbox/sync", "/v1/inbox"])
-    }
-
     @Test func aWriteThatTimesOutIsNotRetried() async throws {
         let t = FakeTransport([(-1, ""), (200, "{}")])
         await #expect(throws: URLError.self) { try await client(t).updateDevice(pushToken: "ab", pushEnvironment: .sandbox) }

@@ -273,15 +273,13 @@ public struct HeraldClient: Sendable {
 
     // Inbox
 
-    /// Open items plus those closed in the last 7 days; with `since`, everything changed after it (deletions too).
-    public func inbox(since: String? = nil) async throws -> Inbox {
-        var path = "/v1/inbox"
-        if let since, let q = since.addingPercentEncoding(withAllowedCharacters: .alphanumerics) { path += "?since=\(q)" }
-        return try await call("GET", path)
+    /// Open items plus those closed in the last 7 days. The app uses `inbox(updating:)`.
+    public func inbox() async throws -> Inbox {
+        try await call("GET", "/v1/inbox")
     }
 
     /// The full inbox, downloading only what changed since `old` (an earlier result of this, as it
-    /// was: the merge relies on it). Falls back to a full download on servers without the sync.
+    /// was: the merge relies on it).
     public func inbox(updating old: Inbox?) async throws -> Inbox {
         // Without an etag, or past what fits in a request, an item is simply downloaded again.
         let base = (old?.items ?? []).filter { $0.etag != nil }.suffix(Self.maxKnown)
@@ -294,12 +292,7 @@ public struct HeraldClient: Sendable {
             let server_time: String
         }
         let known = Dictionary(base.map { (String($0.id), $0.etag!) }, uniquingKeysWith: { _, b in b })
-        let changes: Changes
-        do {
-            changes = try await send("POST", "/v1/inbox/sync", body: JSONEncoder().encode(Body(known: known)), isRead: true)
-        } catch let e as APIError where e.status == 404 {
-            return try await inbox()
-        }
+        let changes: Changes = try await send("POST", "/v1/inbox/sync", body: JSONEncoder().encode(Body(known: known)), isRead: true)
         var byId = Dictionary(base.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
         for id in changes.gone { byId[id] = nil }
         for item in changes.items { byId[item.id] = item }

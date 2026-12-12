@@ -3,8 +3,8 @@ import HeraldCore
 
 /// The last inbox this process fetched, as the server sent it (ciphertext; the key stays in the
 /// keychain). The next fetch then only downloads what changed, and the app has a list to show at
-/// launch before the server answers. The app and the widget each keep their own, since they share no
-/// folder. In Caches: never backed up, and losing it only costs one full download.
+/// launch before the server answers. The app, the widget and the notification extension each keep
+/// their own, since they share no folder. In Caches: never backed up, and losing it only costs one full download.
 enum InboxCache {
     struct Entry: Codable {
         /// Which pairing it belongs to, and which build wrote it: a newer one may read more fields.

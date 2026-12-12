@@ -161,8 +161,9 @@ enum HeraldNotifications {
     static func decorateSummary(_ content: UNMutableNotificationContent, _ summary: [String: Any]) async {
         guard let link = SetupStore.load() else { return }
         let ids = Set((summary["items"] as? [[String: Any]] ?? []).compactMap { ($0["id"] as? NSNumber)?.intValue })
-        guard !ids.isEmpty, let inbox = try? await HeraldClient(link).inbox() else { return }
         let client = HeraldClient(link)
+        guard !ids.isEmpty, let inbox = try? await client.inbox(updating: InboxCache.load(for: link)?.inbox) else { return }
+        InboxCache.save(inbox, for: link)
         let items = inbox.items.filter { ids.contains($0.id) && $0.state.isOpen }.map(client.decrypt)
         guard !items.isEmpty else { return }
         let lines = items.prefix(4).map { item -> String in

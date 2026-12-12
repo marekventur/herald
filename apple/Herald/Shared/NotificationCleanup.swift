@@ -17,7 +17,7 @@ enum NotificationCleanup {
     }
 
     /// Checks the delivered notifications against the server's items. `items` must be the full
-    /// inbox (`GET /v1/inbox` without `since`): an item missing from it counts as gone, so a partial
+    /// inbox (not just what a sync changed): an item missing from it counts as gone, so a partial
     /// list would take away notifications for items that are still there. `askedAt` is when the inbox
     /// was requested (this device's clock, like the delivery dates): only notifications delivered
     /// before then are judged, since the inbox can't know about anything newer (a brand-new item

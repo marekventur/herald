@@ -1165,28 +1165,16 @@ export class Herald {
     ).n;
   }
 
-  /**
-   * Open items plus those closed in the last 7 days. With `since`, every item
-   * that changed after it, in any state, so the app also learns about
-   * deletions and drops them from its own store.
-   */
-  inbox(device: DeviceRow, since?: number) {
+  /** Open items plus those closed in the last 7 days. */
+  inbox(device: DeviceRow) {
     const now = this.now();
-    const rows =
-      since === undefined
-        ? (this.db
-            .prepare(
-              `SELECT i.*, a.name AS agent_name FROM items i JOIN agents a ON a.id = i.agent_id
-               WHERE i.account_id = ? AND i.state != 'deleted' AND (i.state IN ('open', 'snoozed') OR i.closed_at > ?)
-               ORDER BY i.id`
-            )
-            .all(device.account_id, now - RETENTION.closedContent) as (ItemRow & { agent_name: string })[])
-        : (this.db
-            .prepare(
-              `SELECT i.*, a.name AS agent_name FROM items i JOIN agents a ON a.id = i.agent_id
-               WHERE i.account_id = ? AND i.updated_at > ? ORDER BY i.id`
-            )
-            .all(device.account_id, since) as (ItemRow & { agent_name: string })[]);
+    const rows = this.db
+      .prepare(
+        `SELECT i.*, a.name AS agent_name FROM items i JOIN agents a ON a.id = i.agent_id
+         WHERE i.account_id = ? AND i.state != 'deleted' AND (i.state IN ('open', 'snoozed') OR i.closed_at > ?)
+         ORDER BY i.id`
+      )
+      .all(device.account_id, now - RETENTION.closedContent) as (ItemRow & { agent_name: string })[];
     const account = this.account(device.account_id);
     return {
       items: rows.map((r) => {
