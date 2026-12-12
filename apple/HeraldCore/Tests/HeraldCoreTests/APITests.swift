@@ -92,6 +92,53 @@ struct APIClientTests {
         #expect(t.requests.count == 2)
     }
 
+    func syncItem(_ id: Int, _ etag: String, state: String = "open") -> String {
+        serverItem(state: state).replacingOccurrences(of: #"{"id":12,"#, with: #"{"id":\#(id),"etag":"\#(etag)","#)
+    }
+
+    func changes(_ items: [String], gone: String = "[]", badge: Int = 0) -> (Int, String) {
+        (200, #"{"items":[\#(items.joined(separator: ","))],"gone":\#(gone),"badge":\#(badge),"key_fingerprint":"\#(v.fingerprint)","server_time":"x"}"#)
+    }
+
+    @Test func aSyncMergesWhatChanged() async throws {
+        let t = FakeTransport([
+            changes([syncItem(1, "a1"), syncItem(2, "b1"), syncItem(3, "c1")], badge: 3),
+            changes([syncItem(4, "d1"), syncItem(2, "b2", state: "done")], gone: "[3]", badge: 2),
+            changes([], badge: 2),
+        ])
+        let c = try client(t)
+        let first = try await c.inbox(updating: nil)
+        #expect(t.requests[0].httpMethod == "POST" && t.requests[0].url?.path == "/v1/inbox/sync")
+        #expect((bodyJSON(t.requests[0])["known"] as? [String: String]) == [:])
+        // What's kept on disk between launches works as the base too.
+        let stored = try JSONDecoder().decode(Inbox.self, from: JSONEncoder().encode(first))
+        #expect(stored == first)
+        let second = try await c.inbox(updating: stored)
+        #expect((bodyJSON(t.requests[1])["known"] as? [String: String]) == ["1": "a1", "2": "b1", "3": "c1"])
+        #expect(second.items.map(\.id) == [1, 2, 4])
+        #expect(second.items[1].state == .done)
+        #expect(second.badge == 2)
+        let third = try await c.inbox(updating: second)
+        #expect((bodyJSON(t.requests[2])["known"] as? [String: String]) == ["1": "a1", "2": "b2", "4": "d1"])
+        #expect(third == second)
+    }
+
+    @Test func aSyncIsRetriedLikeARead() async throws {
+        let t = FakeTransport([(-1, ""), changes([syncItem(1, "a1")])])
+        #expect(try await client(t).inbox(updating: nil).items.count == 1)
+        #expect(t.requests.count == 2)
+    }
+
+    @Test func anOlderServerGetsAFullDownload() async throws {
+        let full = #"{"items":[\#(serverItem())],"badge":1,"key_fingerprint":"\#(v.fingerprint)","server_time":"x"}"#
+        let t = FakeTransport([(404, "{}"), (200, full), (404, "{}"), (200, full)])
+        let c = try client(t)
+        let first = try await c.inbox(updating: nil)
+        #expect(first.items.map(\.id) == [12])
+        #expect(try await c.inbox(updating: first) == first)
+        #expect(t.requests.map { $0.url!.path } == ["/v1/inbox/sync", "/v1/inbox", "/v1/inbox/sync", "/v1/inbox"])
+    }
+
     @Test func aWriteThatTimesOutIsNotRetried() async throws {
         let t = FakeTransport([(-1, ""), (200, "{}")])
         await #expect(throws: URLError.self) { try await client(t).updateDevice(pushToken: "ab", pushEnvironment: .sandbox) }
@@ -142,10 +189,17 @@ struct LiveServerTests {
             let data = try await c.image(image, itemId: q.server.id, agent: q.server.agent, keyId: q.server.keyId)
             #expect(data.count == 70)
         }
+        let synced = try await c.inbox(updating: nil)
         let option = try #require(content.options?.first { $0.id == "yes" })
         let answered = try await c.answer(itemId: q.server.id, agent: q.server.agent, keyId: q.server.keyId,
                                           shownRevision: q.server.revision, shownMac: preview.mac,
                                           optionId: option.id, optionLabel: option.label)
         #expect(answered.state == .answered)
+
+        // The sync picks up the answer, and ends with the same list as a full download.
+        let again = try await c.inbox(updating: synced)
+        let full = try await c.inbox()
+        #expect(again.items.map { var i = $0; i.etag = nil; return i } == full.items)
+        #expect(again.items.allSatisfy { $0.etag != nil })
     }
 }

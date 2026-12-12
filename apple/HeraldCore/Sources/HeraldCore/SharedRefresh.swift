@@ -3,7 +3,10 @@
 /// inbox slows the others down.
 @MainActor
 public final class SharedRefresh {
+    public typealias Work = @MainActor () async -> Void
+
     private var current: (id: Int, task: Task<Void, Never>)?
+    private var next: Work?
     private var lastId = 0
     private let onRunningChanged: (Bool) -> Void
 
@@ -13,31 +16,45 @@ public final class SharedRefresh {
 
     /// Wait for the refresh under way, or start one. A caller that goes away (a view's task) doesn't
     /// stop it for the others.
-    public func join(_ work: @escaping @MainActor () async -> Void) async {
+    public func join(_ work: @escaping Work) async {
         if current == nil { start(work) }
         await finished()
     }
 
-    /// Something changed, so what's under way may be out of date: cancel it and start over. Whoever
+    /// Something changed elsewhere: let what's under way finish, then run once more, however many ask
+    /// meanwhile. Unlike `restart`, a burst of these can't keep a slow refresh from ever finishing.
+    public func again(_ work: @escaping Work) async {
+        if current == nil { start(work) } else { next = work }
+        await finished()
+    }
+
+    /// Something changed here, so what's under way may be out of date: cancel it and start over. Whoever
     /// was waiting for it waits for this one. The cancelled `work` must not apply what it fetched
     /// (check `Task.isCancelled` after each await).
-    public func restart(_ work: @escaping @MainActor () async -> Void) async {
+    public func restart(_ work: @escaping Work) async {
         current?.task.cancel()
+        next = nil // this one starts later than whatever asked for that
         start(work)
         await finished()
     }
 
-    private func start(_ work: @escaping @MainActor () async -> Void) {
+    private func start(_ work: @escaping Work) {
+        let wasRunning = current != nil
         lastId += 1
         let id = lastId
         let task = Task {
             await work()
             guard current?.id == id else { return } // replaced by a restart
-            current = nil
-            onRunningChanged(false)
+            if let work = next {
+                next = nil
+                start(work)
+            } else {
+                current = nil
+                onRunningChanged(false)
+            }
         }
         current = (id, task)
-        onRunningChanged(true)
+        if !wasRunning { onRunningChanged(true) }
     }
 
     private func finished() async {

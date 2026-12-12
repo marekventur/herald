@@ -28,6 +28,22 @@ final class AppModel: ObservableObject {
         let before: ServerItem
     }
 
+    /// The server's list as last fetched, untouched by the changes shown here before the server has
+    /// them: what the next refresh builds on.
+    private var synced: Inbox?
+
+    /// Start with the list from last time, until the first refresh is in.
+    private init() {
+        guard let link, let cached = InboxCache.load(for: link) else { return }
+        synced = cached.inbox
+        items = Self.list(cached.inbox, HeraldClient(link))
+        lastSynced = cached.savedAt
+    }
+
+    private static func list(_ inbox: Inbox, _ client: HeraldClient) -> [DecryptedItem] {
+        inbox.items.filter { $0.state != .deleted }.map(client.decrypt).sorted(by: order)
+    }
+
     var client: HeraldClient? { link.map { HeraldClient($0) } }
     /// Mac: an item read while selected under "New replies", kept there until the selection moves on.
     private var heldReply: Int?
@@ -293,6 +309,7 @@ final class AppModel: ObservableObject {
             if replacing { clearReplies() }
             self.link = link
             self.me = me
+            synced = nil
             #if os(macOS)
             drafts = [:] // typed under the previous account's items
             selection = nil
@@ -312,8 +329,15 @@ final class AppModel: ObservableObject {
         await refresher.join { await self.fetchInbox() }
     }
 
-    /// The same after something changed (an action here, a new notification, a new pairing, back from
-    /// the background): a refresh under way may have asked too early, or hang on a dead connection.
+    /// The same after a notification came in: what's under way may have asked too early, so once more
+    /// after it.
+    func refreshAfterNotification() async {
+        guard link != nil else { return }
+        await refresher.again { await self.fetchInbox() }
+    }
+
+    /// The same after something changed here (an action, a new pairing, back from the background): a
+    /// refresh under way may have asked too early, or hang on a dead connection.
     func refreshAfterChange() async {
         guard link != nil else { return }
         await refresher.restart { await self.fetchInbox() }
@@ -322,15 +346,12 @@ final class AppModel: ObservableObject {
     private func fetchInbox() async {
         guard let link, let client else { return }
         do {
-            if me == nil {
-                let fetched = try await client.me()
-                guard self.link == link, !Task.isCancelled else { return } // paired again, reset or restarted meanwhile
-                me = fetched
-            }
             let asked = Date()
-            let inbox = try await client.inbox()
+            let inbox = try await client.inbox(updating: synced)
             guard self.link == link, !Task.isCancelled else { return } // the old pairing's items, or a replaced refresh's
-            items = inbox.items.filter { $0.state != .deleted }.map(client.decrypt).sorted(by: Self.order)
+            synced = inbox
+            InboxCache.save(inbox, for: link)
+            items = Self.list(inbox, client)
             replies.update(with: items.map(\.server))
             saveReplies() // also redraws the widget
             lastSynced = Date()
@@ -343,6 +364,8 @@ final class AppModel: ObservableObject {
             await NotificationCleanup.sweep(inbox.items, askedAt: asked)
             guard self.link == link, !Task.isCancelled else { return }
             try? await UNUserNotificationCenter.current().setBadgeCount(inbox.badge)
+            // Only Settings shows it (this device's name), so the list doesn't wait for it.
+            if me == nil, let fetched = try? await client.me(), self.link == link { me = fetched }
         } catch where self.link != link || Task.isCancelled {
             // The old pairing's failure, or a replaced refresh's: nothing to say about this one.
         } catch let e as APIError where e.isUnauthorized {
@@ -555,6 +578,8 @@ final class AppModel: ObservableObject {
         link = nil
         me = nil
         items = []
+        synced = nil
+        InboxCache.delete()
         clearReplies()
         #if os(macOS)
         drafts = [:]

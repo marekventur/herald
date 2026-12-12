@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -1197,6 +1198,27 @@ export class Herald {
       key_fingerprint: account.key_fingerprint,
       server_time: iso(now),
     };
+  }
+
+  /**
+   * The full inbox as a difference from what the device has: `known` maps item ids to the `etag`s it
+   * got them with. An etag is a hash of the item as listed, so it catches every change, also those
+   * that don't move `updated_at` (seen, a message picked up, a renamed device), and `gone` covers
+   * items that only got too old for the list. Nothing to remember here, and no clocks involved.
+   */
+  syncInbox(device: DeviceRow, known: unknown = {}) {
+    if (typeof known !== "object" || known === null || Array.isArray(known) || Object.values(known).some((v) => typeof v !== "string")) {
+      throw new HttpError(400, "invalid", "known must map item ids to etags");
+    }
+    const left = new Map(Object.entries(known as Record<string, string>));
+    const { items, ...rest } = this.inbox(device);
+    const changed = [];
+    for (const item of items) {
+      const etag = crypto.createHash("sha256").update(JSON.stringify(item)).digest("base64url").slice(0, 10);
+      if (left.get(String(item.id)) !== etag) changed.push({ ...item, etag });
+      left.delete(String(item.id));
+    }
+    return { items: changed, gone: [...left.keys()].map(Number).filter(Number.isSafeInteger), ...rest };
   }
 
   private deviceItem(device: DeviceRow, id: number): ItemRow {

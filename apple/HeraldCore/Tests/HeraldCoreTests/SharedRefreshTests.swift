@@ -74,6 +74,41 @@ struct SharedRefreshTests {
         #expect(running.last == false)
     }
 
+    @Test func aBurstLetsItFinishAndThenRunsOnceMore() async {
+        var running: [Bool] = []
+        let refresh = SharedRefresh { running.append($0) }
+        let work = Work()
+        let first = Task { await refresh.join { await work.run() } }
+        await work.waitForStart(1)
+        let burst = (0 ..< 5).map { _ in Task { await refresh.again { await work.run() } } }
+        for _ in 0 ..< 20 { await Task.yield() }
+        #expect(work.started == 1)
+        work.finish(1)
+        await work.waitForStart(2)
+        #expect(work.applied == [1], "the slow one was not thrown away")
+        work.finish(2)
+        await first.value
+        for b in burst { await b.value }
+        #expect(work.applied == [1, 2])
+        #expect(running == [true, false])
+    }
+
+    @Test func aRestartCoversWhatWasToRunNext() async {
+        let refresh = SharedRefresh()
+        let work = Work()
+        let first = Task { await refresh.join { await work.run() } }
+        await work.waitForStart(1)
+        let queued = Task { await refresh.again { await work.run() } }
+        for _ in 0 ..< 20 { await Task.yield() }
+        let restarted = Task { await refresh.restart { await work.run() } }
+        await work.waitForStart(2)
+        work.finish(1)
+        work.finish(2)
+        for t in [first, queued, restarted] { await t.value }
+        #expect(work.applied == [2])
+        #expect(work.started == 2)
+    }
+
     @Test func aCallerGoingAwayDoesNotStopIt() async {
         let refresh = SharedRefresh()
         let work = Work()

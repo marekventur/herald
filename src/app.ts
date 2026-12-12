@@ -306,6 +306,9 @@ export function createApp(herald: Herald, opts: { bodyDeadlineMs?: number } = {}
     if (since !== undefined && Number.isNaN(since)) throw new HttpError(400, "invalid", "since must be ISO-8601");
     await sendGzipped(req, res, herald.inbox(deviceOf(req), since));
   });
+  device.post("/inbox/sync", async (req, res) => {
+    await sendGzipped(req, res, herald.syncInbox(deviceOf(req), (req.body ?? {}).known));
+  });
   device.get("/inbox/:id", (req, res) => res.json({ item: herald.itemDetail(deviceOf(req), Number(req.params.id)) }));
   device.get("/inbox/:id/images/:imageId", (req, res) => {
     res.json(herald.image(deviceOf(req), Number(req.params.id), req.params.imageId));
