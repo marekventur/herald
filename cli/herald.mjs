@@ -372,7 +372,11 @@ async function sealedItem(flags, token, ring, agent, kid, query) {
   }
 }
 
-/** Server events → what the agent sees: the item's key, and the answer decrypted and checked. */
+/**
+ * Server events → what the agent sees: the item's key, and the answer decrypted and checked. If an item
+ * can't be looked up, the events before it are returned, so one bad item doesn't hold back the rest; it
+ * throws only when that is the first one. Never skips past it: acking a later event would ack it unseen.
+ */
 async function decryptEvents(flags, token, ring, me, events) {
   const out = [];
   const items = new Map(); // one request per item, however many events it has
@@ -380,7 +384,12 @@ async function decryptEvents(flags, token, ring, me, events) {
     const agent = e.agent ?? me.agent; // named only with --agents
     const id = `${agent}/${e.key_id}`;
     if (!items.has(id)) {
-      items.set(id, await sealedItem(flags, token, ring, agent, e.key_id, agent !== me.agent ? `?agent=${enc(agent)}` : ""));
+      try {
+        items.set(id, await sealedItem(flags, token, ring, agent, e.key_id, agent !== me.agent ? `?agent=${enc(agent)}` : ""));
+      } catch (err) {
+        if (out.length === 0) throw err;
+        break;
+      }
     }
     const { key, sealed } = items.get(id);
     const ev = { id: e.id, ...(e.agent ? { agent: e.agent } : {}), key, key_id: e.key_id, type: e.type, at: e.at, device: e.device };
@@ -685,11 +694,11 @@ const COMMANDS = {
       try {
         const r = await api(flags, token, "GET", `/v1/events/wait?timeout=${slice}${after}${agents}`, undefined, { timeoutMs: (slice + 30) * 1000 });
         checkAgents(flags, r);
-        backoff = 1000;
         if (r.events.length > 0 || Date.now() >= deadline) {
           process.stdout.write(JSON.stringify(await decryptEvents(flags, token, ring, me, r.events)) + "\n");
           return;
         }
+        backoff = 1000; // only now: a failing item lookup above must back off too
       } catch (err) {
         // Keep waiting through server restarts and network blips; give up on auth errors.
         if (!(err instanceof CliError) || err.code !== EXIT.network) throw err;

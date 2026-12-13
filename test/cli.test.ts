@@ -422,6 +422,35 @@ test("events wait for the item lookup: an unreachable or failing server loses no
   assert.equal(w.stdout, "");
 });
 
+test("a failing item lookup holds back only the events from it on, and wait backs off", async () => {
+  const http = await import("node:http");
+  const kids = ["a", "b"].map((c) => c.repeat(22));
+  let events = [0, 1, 0].map((k, n) => ({ id: n + 1, key_id: kids[k], type: "done", at: "2026-12-13T00:00:00Z", device: "x" }));
+  let polls = 0;
+  const srv = http.createServer((req, res) => {
+    if (req.url!.startsWith("/v1/whoami")) return void res.end(JSON.stringify({ agent: "hos", read_all: true }));
+    if (req.url!.startsWith("/v1/events")) {
+      polls++;
+      return void res.end(JSON.stringify({ events, acked_through: 0 }));
+    }
+    if (req.url!.includes(kids[1])) res.statusCode = 503;
+    res.end(JSON.stringify(res.statusCode === 200 ? { item: { envelope: null } } : {}));
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const url = { HERALD_URL: `http://127.0.0.1:${(srv.address() as net.AddressInfo).port}` };
+  const first = await run(["wait", "--timeout", "5"], url);
+  assert.equal(first.code, 0, first.stderr);
+  assert.deepEqual(JSON.parse(first.stdout).map((e: any) => e.id), [1], "not 3: acking it would ack 2 unseen");
+
+  events = events.slice(1);
+  polls = 0;
+  const stuck = await run(["wait", "--timeout", "6"], url);
+  srv.close();
+  assert.equal(stuck.code, 7);
+  assert.equal(stuck.stdout, "");
+  assert.equal(polls, 3, "at 0, 1 and 3 s: the delay doubles");
+});
+
 test("wait survives a connection that drops in the middle of an item lookup", async () => {
   const http = await import("node:http");
   let lookups = 0;

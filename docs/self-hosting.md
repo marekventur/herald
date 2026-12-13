@@ -112,5 +112,8 @@ The server is a relay, not an archive. An hourly pass applies this:
 | Revoked device | 30 days (its push token goes at once) | deleted |
 | Device never activated | 1 day | deleted |
 
+Closed items count towards their agent's stored-bytes quota until their content is deleted. An agent that reads
+answers without ever acking them (with `herald get`, say) holds on to them for 30 days: ack, or `herald delete` the item.
+
 `herald delete KEY` wipes an item's ciphertext, and its answers', at once. Backups keep what they captured for as
 long as you keep them.
