@@ -91,6 +91,13 @@ Below 1 GB free on the database's disk, or with the database over 2 GB, the serv
 `GET /healthz` also answers 503 with `push_errors` while APNs refuses the server's credentials. Pushes are held,
 not dropped, until that's fixed.
 
+## Updating
+
+Update the server before the CLI. The CLI from December 13, 2026 on relies on the server to make every reopen a new
+version: with an older server, an earlier answer to a question reopened word for word could pass as current.
+
+Older CLIs kept a file per item in `~/.config/herald/state/<agent>/`. They are no longer used and can be deleted.
+
 ## Retention
 
 The server is a relay, not an archive. An hourly pass applies this:
@@ -98,12 +105,15 @@ The server is a relay, not an archive. An hourly pass applies this:
 | What | Kept until | Then |
 |---|---|---|
 | Open item | closed, its `expires_at`, or 30 days without a re-post | expires; the agent gets an `expired` event |
-| Closed item's content | 7 days | ciphertext deleted, tombstone stays |
+| Closed item's content | 7 days (up to 30 while an answer or message under it is unacked) | ciphertext deleted, tombstone stays |
 | Tombstone | 90 days | deleted |
 | Event | acked and 7 days old (unacked: 30 days) | deleted |
 | Push record | 7 days | deleted |
 | Revoked device | 30 days (its push token goes at once) | deleted |
 | Device never activated | 1 day | deleted |
+
+Closed items count towards their agent's stored-bytes quota until their content is deleted. An agent that reads
+answers without ever acking them (with `herald get`, say) holds on to them for 30 days: ack, or `herald delete` the item.
 
 `herald delete KEY` wipes an item's ciphertext, and its answers', at once. Backups keep what they captured for as
 long as you keep them.

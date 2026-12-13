@@ -45,6 +45,19 @@ describe("items", () => {
     assert.equal(re.body.item.state, "open");
   });
 
+  test("reopening always makes a new revision, also with the same content or after a delete", async () => {
+    const { agent } = await h.setup({ agent: "hos" });
+    const url = `/v1/items/${h.keyId("hos", "k")}`;
+    await h.post(agent, "k", { title: "One" });
+    await h.req("POST", `${url}/resolve`, agent.token, { state: "done" });
+    assert.equal((await h.post(agent, "k", { title: "One" }, { reopen: true })).body.item.revision, 2);
+    assert.equal((await h.post(agent, "k", { title: "One" }, { reopen: true })).body.result, "unchanged", "already open");
+    await h.req("DELETE", url, agent.token);
+    const again = await h.post(agent, "k", { title: "One" }, { reopen: true });
+    assert.equal(again.body.result, "reopened");
+    assert.equal(again.body.item.revision, 3);
+  });
+
   test("read_all reads other agents' items; writes and events stay own-agent", async () => {
     const hos = (await h.setup({ agent: "hos", readAll: true })).agent;
     const health = await h.addAgent("health");

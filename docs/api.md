@@ -83,16 +83,8 @@ An envelope copied to another item, agent or role fails to open.
 also sealed inside the item and preview envelopes as `mac`. The phone puts the `mac` it showed into the answer as
 `shown_mac`, so the CLI can tell a stale answer even if the server lied about revisions.
 
-**`ask`:** a random 16-byte value (base64url) that the CLI picks for every new asking of a key: a create, a
-`--reopen` (even on an item that is still open, so pass it only to ask again), or the first post after
-`herald delete` or from a machine with no record of the key. It is saved before the request (`pending_ask`) and
-reused until one succeeds. That includes `--reopen`: while an ask is pending, `--reopen` sends that same ask again
-rather than a new one, because the earlier request may already have reached the server. It is sealed in the
-item and appended to the canonical JSON as `["ask", value]`, so the same question asked again, word for word, has a
-new `content_mac`, and an answer to the earlier asking is stale (security review M5). An unchanged re-post reuses it
-and stays `unchanged`. Items posted before `ask` existed have none, and keep their mac until reopened.
-
-**Item plaintext:** `{v: 1, key, mac, kind, title, body, options, allow_text, private, group, links, due, ask}`.
+**Item plaintext:** `{v: 1, key, mac, kind, title, body, options, allow_text, private, group, links, due}`. Items
+posted before December 13, 2026 may also carry an `ask` field; readers ignore it.
 **Preview plaintext** (≤ 2400 characters as an envelope, for the notification extension):
 `{v: 1, kind, title, excerpt, options, allow_text, private, group, mac}`. The CLI shrinks the excerpt, then the title,
 then drops the options until it fits.
@@ -156,7 +148,7 @@ Body: the fields above, plus two flags:
 | 200 | `updated` | `content_mac` changed; `revision` + 1 |
 | 200 | `unchanged` | same `content_mac`: no new revision, no push. Refreshes `last_posted_at`, which keeps the item from expiring. |
 | 200 | `closed` | the item is closed and `reopen` was not set. **Nothing changed**; `item` shows the state and any answer. This is how an agent learns to stop asking. |
-| 200 | `reopened` | `reopen: true` on a closed or deleted item |
+| 200 | `reopened` | `reopen: true` on a closed or deleted item; `revision` + 1, also when the content is the same. On an item that is still open, `reopen` does nothing. |
 
 ### `GET /v1/items?state=open|closed|<state>&agent=all|<name>`
 
@@ -220,26 +212,31 @@ Every event has `id` (monotonic, the cursor), `key_id`, `type`, `at`, `revision`
 so an agent that dies between receiving an answer and acting on it gets the answer again.
 
 **Stale answers.** An answer is never rejected for being out of date, because a lock-screen tap cannot refresh. The
-server sets `answer.stale` when `shown_revision` (default 1) is older than the item's revision. The CLI then decides,
+server sets `answer.stale` when `shown_revision` (default 1) is older than the item's revision. In events it compares
+with the revision at the time of reading, so an answer read after the question was reopened is stale. The CLI then decides,
 **failing safe** (`judgeStale` in `cli/e2e.mjs`). An answer is current only if all of these hold:
 - the server didn't flag it;
 - the `shown_mac` sealed in the answer is present;
-- that `shown_mac` equals every current version the CLI knows: its local record of what it last posted, and the
-  `mac` sealed inside the server's current item envelope.
+- that `shown_mac` equals the `mac` sealed inside the server's current item envelope.
 
-At least one of those two current versions must be known, and they must agree. Otherwise the answer is stale, with
-`stale_reason`:
+Otherwise the answer is stale, with `stale_reason`:
 
 | `stale_reason` | meaning |
 |---|---|
 | `server_flagged` | the server's revision check says so |
 | `older_version` | the human saw an earlier version |
-| `conflicting_versions` | the local record and the server's sealed copy differ (another process or machine posted) |
-| `unknown_current_version` | neither a local record nor a readable sealed copy |
+| `unknown_current_version` | the server's sealed copy is gone or unreadable |
 | `no_shown_version` | the answer doesn't say what the human saw |
-| `pending_version` | this machine sent a new asking (`ask`) that no request has confirmed yet; re-post to confirm. If it doesn't clear (the item stays closed), `herald delete KEY` clears it, and the next post asks afresh |
 
 The server's unsealed `content_mac` is never used for this. **A stale answer is not approval**: re-ask.
+
+An item's content, which holds its key's name and the version to check against, is kept for 7 days after it closes, and
+up to 30 days while an answer or message under it is unacked. After that, or after `herald delete`, events carry
+`key: null` with the `key_id`.
+
+**Use one key per decision** (`deploy-42`, not `deploy`). The CLI keeps no record of what it posted, so a key that is
+reused for different questions is only as safe as the server ([security.md](security.md#answers)), and two processes
+asking different things under one key can each take the other's answer for their own.
 
 - `GET /v1/events?after=<id>`: events after `id` (default: after `acked_through`). Returns
   `{"events": [...], "acked_through": N}`.

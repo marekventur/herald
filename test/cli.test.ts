@@ -179,22 +179,13 @@ test("wait --agents: another agent's message and answer, decrypted and labelled,
   const shown = await phone.item(/Reboot tonight/);
   assert.equal((await phone.say(shown, "after 2am please")).status, 200);
   assert.equal((await phone.answer(shown, "y")).status, 200);
-  // As on another machine: without the owner's local records the key's name comes from the sealed item.
-  const state = path.join(cfg, "state", "ops");
-  assert.ok(fs.existsSync(state));
-  fs.renameSync(state, state + ".away");
-  try {
-    for (const cmd of [["wait", "--timeout", "5"], ["events"]]) {
-      const r = await run([...cmd, "--agents", "hos,ops", "--since", String(before)]);
-      assert.equal(r.code, 0, r.stderr);
-      const events = JSON.parse(r.stdout);
-      assert.deepEqual(events.map((e: any) => [e.agent, e.key, e.type]), [["ops", "reboot", "message"], ["ops", "reboot", "answered"]]);
-      assert.equal(events[0].text, "after 2am please");
-      assert.equal(events[1].option_id, "y");
-      assert.ok(!fs.existsSync(state), "the other agent's local records are not written");
-    }
-  } finally {
-    fs.renameSync(state + ".away", state);
+  for (const cmd of [["wait", "--timeout", "5"], ["events"]]) {
+    const r = await run([...cmd, "--agents", "hos,ops", "--since", String(before)]);
+    assert.equal(r.code, 0, r.stderr);
+    const events = JSON.parse(r.stdout);
+    assert.deepEqual(events.map((e: any) => [e.agent, e.key, e.type]), [["ops", "reboot", "message"], ["ops", "reboot", "answered"]]);
+    assert.equal(events[0].text, "after 2am please");
+    assert.equal(events[1].option_id, "y");
   }
   const own = JSON.parse((await run(["wait", "--as", "ops", "--timeout", "5"])).stdout);
   assert.equal(own.length, 2, "nothing was acked");
@@ -293,203 +284,194 @@ test("wait exits 7, not [], when the server is unreachable at the deadline", asy
   assert.equal(r.stdout, "");
 });
 
-test("lost or wrong local state never turns an answer into approval", async () => {
+test("the CLI keeps no record of items: answers are checked against the server's sealed copy", async () => {
   const yesNo = ["--option", "y:Yes", "--option", "n:No"];
-  const stateDir = path.join(cfg, "state", "hos");
   const waitOne = async () => {
     const [ev] = JSON.parse((await run(["wait", "--timeout", "5"])).stdout);
     await run(["ack", String(ev.id)]);
     return ev;
   };
 
-  // State file deleted, answer to an older version: stale.
+  // Answered after the question changed.
   await json(["post", "--key", "parcel", "--title", "Parcel to the office?", ...yesNo]);
   const old = await phone.item(/Parcel to the office/);
   await json(["post", "--key", "parcel", "--title", "Parcel to home?", ...yesNo]);
-  fs.rmSync(stateDir, { recursive: true, force: true });
   await phone.answer(old, "y");
   const a = await waitOne();
-  assert.equal(a.key, "parcel", "the key's name comes back from the sealed copy");
+  assert.equal(a.key, "parcel", "the key's name comes from the sealed copy");
   assert.equal(a.stale, true);
-  assert.ok(a.stale_reason);
 
-  // State file deleted, answer to the current version: checked against the
-  // version sealed in the server's copy, which the server can't forge.
   await json(["post", "--key", "bins", "--title", "Bins out tonight?", ...yesNo]);
-  fs.rmSync(stateDir, { recursive: true, force: true });
   await phone.answer(await phone.item(/Bins out/), "y");
   const b = await waitOne();
   assert.equal(b.stale, false);
+  assert.ok(b.key_id && b.device_id, "scripts can tell which item and which device");
+  const got = await json(["get", "bins"]);
+  assert.equal(got.key_id, b.key_id);
+  assert.equal(got.answer.device_id, b.device_id);
 
-  // Local record disagrees with the server's latest (another process or
-  // machine posted): stale, even though the human saw what this machine posted.
-  await json(["post", "--key", "keys", "--title", "Spare keys to Joyce?", ...yesNo]);
-  const shown = await phone.item(/Spare keys/);
-  const kid = fs.readdirSync(stateDir).find((f) => JSON.parse(fs.readFileSync(path.join(stateDir, f), "utf8")).key === "keys")!;
-  const file = path.join(stateDir, kid);
-  const rec = JSON.parse(fs.readFileSync(file, "utf8"));
-  fs.writeFileSync(file, JSON.stringify({ ...rec, content_mac: "C".repeat(22) }));
-  await phone.answer(shown, "y");
-  const c = await waitOne();
-  assert.equal(c.stale, true);
-  assert.equal(c.stale_reason, "conflicting_versions");
+  assert.equal(fs.existsSync(path.join(cfg, "state", "hos")), false, "no per-item files");
 });
 
-test("a replayed answer to an earlier asking of the same question is stale (security review M5)", async () => {
+test("an answer to an earlier asking of the same question, word for word, is stale", async () => {
+  const q = ["post", "--key", "deploy-prod", "--title", "Deploy to production?", "--option", "y:Yes", "--option", "n:No"];
+  assert.equal((await json(q)).result, "created");
+  assert.equal((await json(q)).result, "unchanged");
+  const first = await phone.item(/Deploy to production/);
+  assert.equal((await phone.answer(first, "y")).status, 200);
+  assert.equal((await json(["get", "deploy-prod"])).answer.stale, false);
+  const answers = async () => (await json(["events", "--since", "0"])).filter((e: any) => e.type === "answered" && e.key === "deploy-prod");
+  assert.deepEqual((await answers()).map((e: any) => e.stale), [false]);
+
+  // Asked again. Repeating the command (its response was lost, say) doesn't ask a third time.
+  const re = await json([...q, "--reopen"]);
+  assert.equal(re.result, "reopened");
+  const repeat = await json([...q, "--reopen"]);
+  assert.equal(repeat.result, "unchanged");
+  assert.equal(repeat.revision, re.revision);
+  assert.equal((await json(q)).result, "unchanged");
+
+  // The old Yes, read only now, is not an answer to the new asking.
+  const [e] = await answers();
+  assert.equal(e.option_id, "y");
+  assert.equal(e.stale, true);
+  assert.equal(e.stale_reason, "server_flagged");
+
+  // Nor is a late tap on the first notification.
+  assert.equal((await phone.answer(first, "y")).status, 200);
+  const late = await json(["get", "deploy-prod"]);
+  assert.equal(late.answer.stale, true);
+  assert.equal(late.answer.stale_reason, "server_flagged");
+
+  // An answer to the current asking is current.
+  await json([...q, "--reopen"]);
+  await phone.answer(await phone.item(/Deploy to production/), "n");
+  assert.equal((await json(["get", "deploy-prod"])).answer.stale, false);
+  assert.deepEqual((await answers()).map((x: any) => x.stale), [true, true, false]);
+});
+
+test("an answer moved to another item doesn't open: one key per decision is safe from replay", async () => {
   const yesNo = ["--option", "y:Yes", "--option", "n:No"];
-  const q = ["post", "--key", "deploy-prod", "--title", "Deploy to production?", ...yesNo];
-  const first = await json(q);
-  assert.equal(first.result, "created");
-  assert.equal((await json(q)).result, "unchanged", "an unchanged re-post keeps its ask, so it stays unchanged");
-  const shown = await phone.item(/Deploy to production/);
-  assert.equal((await phone.answer(shown, "y")).status, 200);
-  const answered = await json(["get", "deploy-prod"]);
-  assert.equal(answered.answer.stale, false);
-
-  // The same question, asked again, word for word.
-  assert.equal((await json([...q, "--reopen"])).result, "reopened");
-  const again = await phone.item(/Deploy to production/);
-  assert.notEqual(again.content.mac, shown.content.mac, "a new asking has a new mac");
-
-  // A malicious server marks it answered again and serves the old "Yes" as the answer.
+  for (const n of [1, 2]) await json(["post", "--key", `release-${n}`, "--title", `Release ${n}?`, ...yesNo]);
+  await phone.answer(await phone.item(/Release 1/), "y");
+  // A malicious server claims release-2 was answered, with the Yes to release-1.
   const { default: Database } = await import("better-sqlite3");
   const db = new Database(dbPath);
-  db.prepare(`UPDATE items SET state = 'answered' WHERE id = ?`).run(again.raw.id);
+  const id = (n: number) => (db.prepare(`SELECT id FROM items WHERE key_id = ?`).get(kids[n]) as { id: number }).id;
+  const kids: Record<number, string> = {};
+  for (const n of [1, 2]) kids[n] = (await json(["get", `release-${n}`])).key_id;
+  db.prepare(
+    `INSERT INTO events (item_id, agent_id, account_id, type, actor, device_id, revision, shown_revision, stale, answer_id, envelope, at)
+     SELECT ?, agent_id, account_id, type, actor, device_id, 1, 1, 0, 'replayed-1', envelope, at FROM events WHERE item_id = ? AND type = 'answered'`
+  ).run(id(2), id(1));
+  db.prepare(`UPDATE items SET state = 'answered' WHERE id = ?`).run(id(2));
   db.close();
-  const replayed = await json(["get", "deploy-prod"]);
-  assert.equal(replayed.answer.option_id, "y");
-  assert.equal(replayed.answer.stale, true, "the old answer echoes the old mac");
-  assert.equal(replayed.answer.stale_reason, "older_version");
+  const got = await json(["get", "release-2"]);
+  assert.equal(got.state, "answered");
+  assert.equal(got.answer.option_id, undefined);
+  assert.ok(got.answer.error);
+});
 
-  // A --reopen whose response never arrives: the new ask is saved first, so a plain retry reuses it
-  // instead of putting the earlier asking's mac back.
-  const stateDir0 = path.join(cfg, "state", "hos");
-  const recFor = () => fs.readdirSync(stateDir0).filter((f) => f.endsWith(".json"))
-    .map((f) => JSON.parse(fs.readFileSync(path.join(stateDir0, f), "utf8"))).find((r) => r.key === "deploy-prod");
-  const beforeLost = recFor();
-  const lost = await run([...q, "--reopen", "--json"], { HERALD_URL: "http://127.0.0.1:9" });
-  assert.notEqual(lost.code, 0);
-  const pending = recFor();
-  assert.ok(pending.pending_ask && pending.pending_ask !== beforeLost.ask, "the new ask is saved before the PUT");
-  assert.equal(pending.content_mac, beforeLost.content_mac, "the confirmed record is untouched");
-  // Until a PUT confirms, the current version is unknown: the old "Yes" is stale, from get and from events.
-  const pendingGet = await json(["get", "deploy-prod"]);
-  assert.equal(pendingGet.answer.option_id, "y");
-  assert.equal(pendingGet.answer.stale, true);
-  assert.equal(pendingGet.answer.stale_reason, "pending_version");
-  const evs = await json(["events", "--since", "0"]);
-  const oldYes = evs.filter((e: any) => e.type === "answered" && e.key === "deploy-prod");
-  assert.ok(oldYes.length > 0);
-  for (const e of oldYes) assert.equal(e.stale_reason, "pending_version");
-  // As if the server had committed the reopen and only the response was lost.
+test("an item posted with the former `ask` value still reads and answers as current", async () => {
+  const q = ["post", "--key", "legacy", "--title", "Old CLI question?", "--option", "y:Yes", "--option", "n:No"];
+  await json(q);
+  const kid = (await json(["get", "legacy"])).key_id;
+  const keys = e2e.deriveKeys(e2e.decodeKey(fs.readFileSync(path.join(cfg, "key"), "utf8").trim()));
+  const { default: Database } = await import("better-sqlite3");
+  const db = new Database(dbPath);
+  const row = db.prepare(`SELECT envelope FROM items WHERE key_id = ?`).get(kid) as { envelope: string };
+  const item = e2e.open(keys, e2e.aad.item("hos", kid), row.envelope);
+  const mac = "L".repeat(22); // what the old CLI computed over the content and the ask
+  db.prepare(`UPDATE items SET envelope = ?, content_mac = ? WHERE key_id = ?`)
+    .run(e2e.seal(keys, e2e.aad.item("hos", kid), { ...item, ask: "x".repeat(22), mac }), mac, kid);
+  db.close();
+  await phone.answer(await phone.item(/Old CLI question/), "y");
+  const got = await json(["get", "legacy"]);
+  assert.equal(got.answer.option_id, "y");
+  assert.equal(got.answer.stale, false);
+
+  // Re-posted while still open, it gets a new version once; after that a re-post is unchanged.
+  await json([...q, "--reopen"]);
   const db2 = new Database(dbPath);
-  db2.prepare(`UPDATE items SET state = 'open', closed_at = NULL, closed_by = NULL WHERE id = ?`).run(again.raw.id);
+  db2.prepare(`UPDATE items SET content_mac = ? WHERE key_id = ?`).run(mac, kid);
   db2.close();
   assert.equal((await json(q)).result, "updated");
-  const retried = await phone.item(/Deploy to production/);
-  assert.equal(retried.content.ask, pending.pending_ask, "the plain retry used the pending ask");
-  const confirmed = recFor();
-  assert.equal(confirmed.ask, pending.pending_ask);
-  assert.equal(confirmed.pending_ask, undefined, "cleared once a PUT is confirmed");
-
-  // After a delete, the next post is a new question too: the record keeps only the key's name.
-  await json(["delete", "deploy-prod"]);
-  const stateDir = path.join(cfg, "state", "hos");
-  const rec = fs.readdirSync(stateDir).map((f) => JSON.parse(fs.readFileSync(path.join(stateDir, f), "utf8")))
-    .find((r) => r.key === "deploy-prod");
-  assert.deepEqual(rec, { key: "deploy-prod" });
+  assert.equal((await json(q)).result, "unchanged");
 });
 
-test("a post refused as closed leaves no pending ask: answers stay judged as before (review of #46)", async () => {
-  const yesNo = ["--option", "y:Yes", "--option", "n:No"];
-  const q = ["post", "--key", "gate-code", "--title", "Share the gate code with the courier?", ...yesNo];
-  await json(q);
-  await phone.answer(await phone.item(/gate code/), "y");
-  // Another machine, or this one after losing its state: no record of the key.
-  const stateDir = path.join(cfg, "state", "hos");
-  for (const f of fs.readdirSync(stateDir)) {
-    if (JSON.parse(fs.readFileSync(path.join(stateDir, f), "utf8")).key === "gate-code") fs.rmSync(path.join(stateDir, f));
-  }
-  assert.equal((await json(q)).result, "closed");
-  const rec = fs.readdirSync(stateDir).map((f) => JSON.parse(fs.readFileSync(path.join(stateDir, f), "utf8")))
-    .find((r) => r.key === "gate-code");
-  assert.equal(rec, undefined, "no record left behind, and no pending ask");
-  const got = await json(["get", "gate-code"]);
-  assert.equal(got.answer.option_id, "y");
-  assert.equal(got.answer.stale, false, "judged against the sealed copy, as before the post");
-});
-
-test("closed after a lost --reopen: the reopen went through, so its asking becomes current (review of #46)", async () => {
-  const yesNo = ["--option", "y:Yes", "--option", "n:No"];
-  const q = ["post", "--key", "spare-key", "--title", "Leave the spare key with the neighbour?", ...yesNo];
-  await json(q);
-  await phone.answer(await phone.item(/spare key/), "n");
-  const stateDir = path.join(cfg, "state", "hos");
-  const file = path.join(stateDir, fs.readdirSync(stateDir).find((f) =>
-    JSON.parse(fs.readFileSync(path.join(stateDir, f), "utf8")).key === "spare-key")!);
-  // --reopen fails to reach the server: pending_ask saved.
-  assert.notEqual((await run([...q, "--reopen", "--json"], { HERALD_URL: "http://127.0.0.1:9" })).code, 0);
-  const pendingRec = fs.readFileSync(file, "utf8");
-  // A retry reaches it and reopens with the pending ask, but its response is "lost" too.
-  assert.equal((await json([...q, "--reopen"])).result, "reopened");
-  fs.writeFileSync(file, pendingRec);
-  // The human answers the new asking, which closes it again; then a plain re-post comes back closed.
-  await phone.answer(await phone.item(/spare key/), "y");
-  assert.equal((await json(q)).result, "closed");
-  const rec = JSON.parse(fs.readFileSync(file, "utf8"));
-  assert.equal(rec.pending_ask, undefined);
-  assert.equal(rec.ask, JSON.parse(pendingRec).pending_ask, "the pending asking is promoted");
-  const got = await json(["get", "spare-key"]);
-  assert.equal(got.answer.option_id, "y");
-  assert.equal(got.answer.stale, false, "the answer to the new asking is current");
-});
-
-test("closed while an earlier ask is pending and unproven: it stays pending until delete (review of #46)", async () => {
-  const yesNo = ["--option", "y:Yes", "--option", "n:No"];
-  const q = ["post", "--key", "plant-water", "--title", "Water the plants while we're away?", ...yesNo];
-  await json(q);
-  await phone.answer(await phone.item(/Water the plants/), "y");
-  assert.notEqual((await run([...q, "--reopen", "--json"], { HERALD_URL: "http://127.0.0.1:9" })).code, 0);
-  const stateDir = path.join(cfg, "state", "hos");
-  const rec = () => fs.readdirSync(stateDir).map((f) => JSON.parse(fs.readFileSync(path.join(stateDir, f), "utf8")))
-    .find((x) => x.key === "plant-water");
-  const pendingAsk = rec().pending_ask;
-  assert.ok(pendingAsk);
-  // The server still has the old asking, closed: a "closed" can't prove the reopen never happened.
-  assert.equal((await json(q)).result, "closed");
-  assert.equal(rec().pending_ask, pendingAsk, "still pending");
-  assert.equal((await json(["get", "plant-water"])).answer.stale_reason, "pending_version");
-  // herald delete is the way out.
-  await json(["delete", "plant-water"]);
-  assert.deepEqual(rec(), { key: "plant-water" });
-});
-
-test("a server that answers closed to --reopen: protocol error, the new ask stays pending (review of #46)", async () => {
-  const yesNo = ["--option", "y:Yes", "--option", "n:No"];
-  const q = ["post", "--key", "wifi-pw", "--title", "Send the guest wifi password?", ...yesNo];
-  await json(q);
-  const real = (await json(["get", "wifi-pw"]));
-  // A hostile server: every PUT answers "closed" with the old item.
+test("events wait for the item lookup: an unreachable or failing server loses nothing", async () => {
+  // Serves one event, then fails the item lookup: the CLI must not hand out an answer it couldn't check.
   const http = await import("node:http");
-  const hostile = http.createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      res.setHeader("content-type", "application/json");
-      if (req.method === "PUT") res.end(JSON.stringify({ result: "closed", item: { ...real, state: "answered" } }));
-      else res.end(JSON.stringify({ agent: "hos", read_all: true }));
-    });
+  const srv = http.createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url!.startsWith("/v1/whoami")) return void res.end(JSON.stringify({ agent: "hos", read_all: true }));
+    if (req.url!.startsWith("/v1/events")) {
+      return void res.end(JSON.stringify({ events: [{ id: 1, key_id: "k".repeat(22), type: "done", at: "2026-12-13T00:00:00Z", device: "x" }], acked_through: 0 }));
+    }
+    res.statusCode = 503;
+    res.end("{}");
   });
-  await new Promise<void>((r) => hostile.listen(0, "127.0.0.1", () => r()));
-  const port = (hostile.address() as net.AddressInfo).port;
-  const r = await run([...q, "--reopen", "--json"], { HERALD_URL: `http://127.0.0.1:${port}` });
-  hostile.close();
-  assert.equal(r.code, 5, r.stderr);
-  assert.match(r.stderr, /closed.*--reopen/);
-  const stateDir = path.join(cfg, "state", "hos");
-  const rec = fs.readdirSync(stateDir).map((f) => JSON.parse(fs.readFileSync(path.join(stateDir, f), "utf8")))
-    .find((x) => x.key === "wifi-pw");
-  assert.ok(rec.pending_ask, "the new ask is kept");
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const url = { HERALD_URL: `http://127.0.0.1:${(srv.address() as net.AddressInfo).port}` };
+  const ev = await run(["events"], url);
+  const w = await run(["wait", "--timeout", "1"], url);
+  srv.close();
+  assert.equal(ev.code, 7, ev.stderr);
+  assert.equal(ev.stdout, "");
+  assert.equal(w.code, 7, w.stderr);
+  assert.equal(w.stdout, "");
+});
+
+test("a failing item lookup holds back only the events from it on, and wait backs off", async () => {
+  const http = await import("node:http");
+  const kids = ["a", "b"].map((c) => c.repeat(22));
+  let events = [0, 1, 0].map((k, n) => ({ id: n + 1, key_id: kids[k], type: "done", at: "2026-12-13T00:00:00Z", device: "x" }));
+  let polls = 0;
+  const srv = http.createServer((req, res) => {
+    if (req.url!.startsWith("/v1/whoami")) return void res.end(JSON.stringify({ agent: "hos", read_all: true }));
+    if (req.url!.startsWith("/v1/events")) {
+      polls++;
+      return void res.end(JSON.stringify({ events, acked_through: 0 }));
+    }
+    if (req.url!.includes(kids[1])) res.statusCode = 503;
+    res.end(JSON.stringify(res.statusCode === 200 ? { item: { envelope: null } } : {}));
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const url = { HERALD_URL: `http://127.0.0.1:${(srv.address() as net.AddressInfo).port}` };
+  const first = await run(["wait", "--timeout", "5"], url);
+  assert.equal(first.code, 0, first.stderr);
+  assert.deepEqual(JSON.parse(first.stdout).map((e: any) => e.id), [1], "not 3: acking it would ack 2 unseen");
+
+  events = events.slice(1);
+  polls = 0;
+  const stuck = await run(["wait", "--timeout", "6"], url);
+  srv.close();
+  assert.equal(stuck.code, 7);
+  assert.equal(stuck.stdout, "");
+  assert.equal(polls, 3, "at 0, 1 and 3 s: the delay doubles");
+});
+
+test("wait survives a connection that drops in the middle of an item lookup", async () => {
+  const http = await import("node:http");
+  let lookups = 0;
+  const srv = http.createServer((req, res) => {
+    if (req.url!.startsWith("/v1/whoami")) return void res.end(JSON.stringify({ agent: "hos", read_all: true }));
+    if (req.url!.startsWith("/v1/events")) {
+      return void res.end(JSON.stringify({ events: [{ id: 1, key_id: "k".repeat(22), type: "done", at: "2026-12-13T00:00:00Z", device: "x" }], acked_through: 0 }));
+    }
+    if (++lookups === 1) {
+      res.writeHead(200, { "content-length": "1000" });
+      res.write('{"item":');
+      return void setTimeout(() => res.destroy(), 50);
+    }
+    res.end(JSON.stringify({ item: { envelope: null } }));
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const r = await run(["wait", "--timeout", "20"], { HERALD_URL: `http://127.0.0.1:${(srv.address() as net.AddressInfo).port}` });
+  srv.close();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout)[0].id, 1);
+  assert.equal(lookups, 2);
 });
 
 test("sensitive agents post private items; read_all lists everything, decrypted", async () => {
@@ -507,11 +489,15 @@ test("the server's database holds no plaintext", async () => {
   for (const s of ["Deploy build", "Blood test", "Lunch", "bloods", "deploy"]) assert.ok(!raw.includes(s), s);
 });
 
-test("delete wipes the content; the CLI still knows the key", async () => {
+test("delete wipes the content, the key's name included", async () => {
   const r = await json(["delete", "bloods"], { HERALD_AGENT: "health" });
   assert.equal(r.state, "deleted");
-  const listed = (await json(["list"], { HERALD_AGENT: "health" })).find((i: any) => i.key === "bloods");
+  const got = await json(["get", "bloods"], { HERALD_AGENT: "health" });
+  assert.equal(got.key, "bloods");
+  assert.equal(got.content_deleted, true);
+  const listed = (await json(["list"], { HERALD_AGENT: "health" })).find((i: any) => i.key_id === got.key_id);
   assert.equal(listed.content_deleted, true);
+  assert.equal(listed.key, null, "only its HMAC is left, and the CLI keeps no list of keys");
 });
 
 test("key rotate: new fingerprint, and items under the old key still read here", async () => {

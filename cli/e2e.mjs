@@ -333,20 +333,7 @@ export function canonicalContent(c) {
   ];
   // Appended only when present, so content without images keeps its mac.
   if (c.images) fields.push(c.images.map((i) => [i.sha256, i.mime, i.alt ?? null]));
-  // The per-ask value (security review M5), tagged so it can't be mistaken for images. Only when
-  // present, so items posted before it keep their mac.
-  if (c.ask) fields.push(["ask", c.ask]);
   return JSON.stringify(fields);
-}
-
-/**
- * A fresh per-ask value (security review M5). It goes into the sealed item and the content_mac,
- * new for every new question (create, reopen), so an answer to an earlier asking of the same
- * question carries an old shown_mac and judgeStale rejects it, even when the content is identical.
- * The server can't forge it: it is sealed, and the mac is keyed.
- */
-export function newAsk() {
-  return crypto.randomBytes(16).toString("base64url");
 }
 
 /** A rough plain-text excerpt of markdown for the lock screen. */
@@ -390,7 +377,6 @@ export function encryptItem(keys, agent, content, opts = {}) {
     options: content.options, allow_text: content.allow_text, private: content.private,
     group: content.group, links: content.links, due: content.due,
     images: images.length ? images.map((i) => i.meta) : null,
-    ...(content.ask ? { ask: content.ask } : {}),
   };
   // The first image, so the notification can show it (unless the item is private).
   const first = images.length && !content.private ? images[0].meta : null;
@@ -433,27 +419,23 @@ export function encryptAnswer(keys, agent, kid, answer) {
 }
 
 /**
- * Fail-safe stale check: an answer counts as current only when the CLI
- * positively knows the version the human saw is the latest one. Everything
- * it knows must agree; anything it can't tell makes the answer stale.
+ * Fail-safe stale check: an answer counts as current only when the version the
+ * human saw is known to be the latest one. Anything it can't tell is stale.
  *
- * - `server`: the server's own flag (shown revision older than current).
- * - `local`: the content_mac this machine last posted under the key, if any.
+ * - `server`: the server's own flag (shown revision older than current). Only
+ *   this catches a question reopened with identical content.
+ * - `shown`: the `mac` the phone sealed into the answer.
  * - `sealed`: the `mac` sealed inside the server's current item envelope,
  *   which any key holder can check and the server can't forge.
- * - `pending`: this machine sent a new asking whose PUT isn't confirmed (a
- *   `pending_ask` in its state file). The current version is then unknown:
- *   the server may already hold the new asking, and the local record is the
- *   old one, so an answer to the old asking would otherwise match it.
  *
- * The server's unsealed content_mac is never trusted here.
+ * The server's unsealed content_mac is never trusted here. A malicious server
+ * could still replay an old item with its own answer under the same key: see
+ * docs/security.md, "Answers", for why a key should name one decision.
  */
-export function judgeStale({ server, shown, local, sealed, pending }) {
+export function judgeStale({ server, shown, sealed }) {
   if (server) return "server_flagged";
   if (!shown) return "no_shown_version";
-  if (pending) return "pending_version";
-  if (!local && !sealed) return "unknown_current_version";
-  if (local && sealed && local !== sealed) return "conflicting_versions";
-  if (shown !== (local ?? sealed)) return "older_version";
+  if (!sealed) return "unknown_current_version";
+  if (shown !== sealed) return "older_version";
   return null;
 }

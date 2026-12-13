@@ -12,8 +12,10 @@ and the paired phones and Macs.
 They see ciphertext and metadata only. They can delay, drop or withhold messages, but they cannot:
 - read an item, an answer, a message or an image;
 - forge an item, an answer or a message;
-- move an answer, message or image from one item to another;
-- pass off an answer to an earlier version, or an earlier asking, of a question as an answer to the current one.
+- move an answer, message or image from one item to another, so an answer to one key never counts for another key.
+
+They can replay an earlier version of an item, with the answer it got, **under the same key**. Callers rule that out by
+using one key per decision: see [Answers](#answers).
 
 Apple's push service sees what the server sends it (below).
 
@@ -41,20 +43,24 @@ Metadata, by design, because it schedules and routes:
 - `herald key rotate` makes a new key, keeps the old one for reading, and moves open items to the new key as their
   agents post them again.
 
-## Answers that can't be replayed
+## Answers
 
-An answer is sealed by the phone with the `mac` of the item version it showed. The CLI accepts an answer as
-current only if that `mac` equals every current version it knows: its own record of what it posted, and the `mac`
-sealed inside the server's copy of the item. Anything it can't confirm comes back `stale`, with a reason, and **a
-stale answer is not approval**.
+An answer is sealed by the phone for one agent and one item key, with the `mac` of the version it showed. The CLI
+accepts it as current only if the server hasn't flagged it and that `mac` equals the one sealed inside the server's copy
+of the item. Anything it can't confirm comes back `stale`, with a reason, and **a stale answer is not approval**.
 
-Each asking also carries a random `ask` value sealed into the item and its `mac`, new for every new question and
-every reopen. Asking the same question again, word for word, therefore has a new `mac`, and an answer to the
-earlier asking is stale. The CLI saves a new `ask` before sending it, and treats every answer as stale
-(`pending_version`) until the server has confirmed the new asking.
+What a malicious server can't do: read or invent an answer, change one, or pass an answer to one key off as an answer
+to another.
 
-**Residual risk:** if the CLI has lost its local record, a malicious server could present an older sealed copy of
-an item as current. Ruling that out needs signed, monotonic versions.
+**Accepted risk: replay under the same key.** The CLI keeps no record of what it posted, so it can't tell when a server
+presents an earlier copy of an item together with the answer given to it, or an earlier answer to a question that was
+asked again word for word. An honest server flags both. So **use one key per decision**: `deploy-42`, not `deploy`. A
+Yes to `deploy-41` then can't count for `deploy-42`, whatever the server does. Where an answer authorises something
+that can't be undone, don't reopen the question under the same key: ask under a new one.
+
+Until December 13, 2026 the CLI did keep such a record, with a random value for every asking (review finding M5). It
+was dropped on purpose: it only helped against a compromised server, tied an agent to one machine, and
+was the most intricate code in the CLI.
 
 ## What the app opens
 
@@ -73,7 +79,7 @@ revoked.
 ## Security review, December 2026
 
 An internal review on 2026-12-09 found one high, five medium and eight low issues, plus three informational notes.
-The code cites them by id. All high and medium findings are fixed:
+The code cites them by id. All high and medium findings were fixed; M5's fix was later replaced by a rule for callers:
 
 | Id | Finding | Fix |
 |---|---|---|
@@ -81,7 +87,7 @@ The code cites them by id. All high and medium findings are fixed:
 | M1 | The app accepted setup links without asking, and item links were not filtered | Pairing asks first; links are filtered as above |
 | M2 | One agent token could fill the server's disk | Tiers, quotas and a free-disk floor |
 | M3, M4 | The server's files and process ran with more privilege than needed | Runs as its own user, files owned by root |
-| M5 | A malicious server could replay an old answer when a question was asked again unchanged | The per-asking `ask` value, above |
+| M5 | A malicious server could replay an old answer when a question was asked again unchanged | First a random value per asking, kept by the CLI. Since December 13, 2026: one key per decision, and same-key replay is an accepted risk ([Answers](#answers)) |
 | L1 | Bodies were read before the token was checked; no request timeout | Token first; body deadlines |
 | L2 | No cap on long-polls, and a long-poll outlived revocation | A per-agent cap; revocation ends it |
 | L8 | No rate limits, and agents chose their own priority | Write limits, a push budget and a priority cap |

@@ -173,7 +173,10 @@ const DAY = 86_400_000;
 export const RETENTION = {
   /** An open item nobody re-posted for this long is expired. */
   openWithoutRepost: 30 * DAY,
-  /** A closed item's ciphertext is kept this long (recently done in the app), then deleted. */
+  /**
+   * A closed item's ciphertext is kept this long (recently done in the app), then deleted. Longer, up to
+   * unackedEvents, while the agent hasn't acked an answer or message: it needs the item to check them.
+   */
   closedContent: 7 * DAY,
   /** The tombstone (key_id, state) keeps "closed stays closed" working this long. */
   tombstone: 90 * DAY,
@@ -754,7 +757,9 @@ export class Herald {
         return { status: 200, result: "unchanged" as const, row: this.rowById(existing.id) };
       }
 
-      const revision = existing.content_mac === input.content_mac ? existing.revision : existing.revision + 1;
+      // Also on a reopen with the same content: it is a new question, so an answer to the earlier one
+      // (a late tap on its notification, or an event not read yet) must come out stale.
+      const revision = existing.revision + 1;
       const state: State = closed ? "open" : existing.state;
       this.db
         .prepare(
@@ -952,9 +957,12 @@ export class Herald {
       revision: e.revision,
       device: this.deviceName(e.device_id),
       device_id: e.device_id,
-      // The CLI checks staleness itself against its own record; this is the server's view.
+      // The item now. The CLI also checks staleness itself, against the version sealed in the item.
       item: { content_mac: e.item_content_mac, revision: e.item_revision },
-      ...(e.type === "answered" ? { answer: this.answerJson(e) } : {}),
+      // Stale as of now, not only as of the answer: the item may have been reopened since.
+      ...(e.type === "answered"
+        ? { answer: { ...this.answerJson(e), stale: e.stale === 1 || (e.shown_revision ?? 1) < e.item_revision } }
+        : {}),
       ...(e.type === "snoozed" ? { until: iso(e.until) } : {}),
       ...(e.type === "message" ? { message: { message_id: e.answer_id, envelope: e.envelope } } : {}),
     }));
@@ -1735,9 +1743,13 @@ export class Herald {
       const contentDeleted = this.db
         .prepare(
           `UPDATE items SET envelope = NULL, preview = NULL, stored = 0, content_deleted_at = ?
-           WHERE state NOT IN ('open', 'snoozed') AND closed_at <= ? AND content_deleted_at IS NULL`
+           WHERE state NOT IN ('open', 'snoozed') AND closed_at <= ? AND content_deleted_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM events e JOIN agents a ON a.id = e.agent_id
+               WHERE e.item_id = items.id AND e.type IN ('answered', 'message') AND e.actor = 'human'
+                 AND e.id > a.acked_through AND e.at > ?)`
         )
-        .run(now, now - RETENTION.closedContent).changes;
+        .run(now, now - RETENTION.closedContent, now - RETENTION.unackedEvents).changes;
       this.dropOrphanImages();
 
       const tombstones = this.db

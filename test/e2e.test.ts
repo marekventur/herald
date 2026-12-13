@@ -76,18 +76,6 @@ describe("items", () => {
     const louder = e2e.validateContent("deploy-41", { ...content, priority: "high" });
     assert.notEqual(e2e.contentMac(keys, louder), e2e.contentMac(keys, content));
   });
-  test("ask (security review M5): a new asking of identical content has a new mac; no ask keeps the old mac", () => {
-    const a1 = { ...content, ask: e2e.newAsk() };
-    const a2 = { ...content, ask: e2e.newAsk() };
-    assert.notEqual(a1.ask, a2.ask);
-    assert.notEqual(e2e.contentMac(keys, a1), e2e.contentMac(keys, a2));
-    assert.notEqual(e2e.contentMac(keys, a1), e2e.contentMac(keys, content));
-    assert.equal(e2e.canonicalContent(content).includes("ask"), false, "items without ask keep their mac");
-    const s = e2e.encryptItem(keys, "hos", a1);
-    const item = e2e.open(keys, e2e.aad.item("hos", s.key_id), s.envelope);
-    assert.equal(item.ask, a1.ask, "sealed in the item");
-    assert.equal(item.mac, e2e.contentMac(keys, a1));
-  });
   test("the preview always fits a push", () => {
     const huge = e2e.validateContent("k", {
       title: "😀".repeat(100), // 200 UTF-16 units, the maximum
@@ -111,18 +99,13 @@ describe("items", () => {
 describe("stale check (fail-safe)", () => {
   const v41 = "AAAAAAAAAAAAAAAAAAAAAA";
   const v42 = "BBBBBBBBBBBBBBBBBBBBBB";
-  test("current only when everything the CLI knows agrees", () => {
-    assert.equal(e2e.judgeStale({ server: false, shown: v42, local: v42, sealed: v42 }), null);
-    assert.equal(e2e.judgeStale({ server: false, shown: v42, local: v42, sealed: null }), null, "item content deleted");
-    assert.equal(e2e.judgeStale({ server: false, shown: v42, local: null, sealed: v42 }), null, "state file lost");
+  test("current only when the human saw the version sealed in the server's copy", () => {
+    assert.equal(e2e.judgeStale({ server: false, shown: v42, sealed: v42 }), null);
   });
   test("anything it can't tell is stale, with a reason", () => {
-    assert.equal(e2e.judgeStale({ server: true, shown: v42, local: v42, sealed: v42 }), "server_flagged");
-    assert.equal(e2e.judgeStale({ server: false, shown: null, local: v42, sealed: v42 }), "no_shown_version");
-    assert.equal(e2e.judgeStale({ server: false, shown: v41, local: v41, sealed: v41, pending: true }), "pending_version", "a new asking is unconfirmed");
-    assert.equal(e2e.judgeStale({ server: false, shown: v42, local: null, sealed: null }), "unknown_current_version");
-    assert.equal(e2e.judgeStale({ server: false, shown: v41, local: v41, sealed: v42 }), "conflicting_versions");
-    assert.equal(e2e.judgeStale({ server: false, shown: v41, local: v42, sealed: v42 }), "older_version");
-    assert.equal(e2e.judgeStale({ server: false, shown: v41, local: null, sealed: v42 }), "older_version");
+    assert.equal(e2e.judgeStale({ server: true, shown: v42, sealed: v42 }), "server_flagged");
+    assert.equal(e2e.judgeStale({ server: false, shown: null, sealed: v42 }), "no_shown_version");
+    assert.equal(e2e.judgeStale({ server: false, shown: v42, sealed: null }), "unknown_current_version");
+    assert.equal(e2e.judgeStale({ server: false, shown: v41, sealed: v42 }), "older_version");
   });
 });
