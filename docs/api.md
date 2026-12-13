@@ -230,6 +230,10 @@ Otherwise the answer is stale, with `stale_reason`:
 
 The server's unsealed `content_mac` is never used for this. **A stale answer is not approval**: re-ask.
 
+An item's content, which holds its key's name and the version to check against, is kept for 7 days after it closes, and
+up to 30 days while an answer or message under it is unacked. After that, or after `herald delete`, events carry
+`key: null` with the `key_id`.
+
 **Use one key per decision** (`deploy-42`, not `deploy`). The CLI keeps no record of what it posted, so a key that is
 reused for different questions is only as safe as the server ([security.md](security.md#answers)), and two processes
 asking different things under one key can each take the other's answer for their own.

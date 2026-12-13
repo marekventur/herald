@@ -173,7 +173,10 @@ const DAY = 86_400_000;
 export const RETENTION = {
   /** An open item nobody re-posted for this long is expired. */
   openWithoutRepost: 30 * DAY,
-  /** A closed item's ciphertext is kept this long (recently done in the app), then deleted. */
+  /**
+   * A closed item's ciphertext is kept this long (recently done in the app), then deleted. Longer, up to
+   * unackedEvents, while the agent hasn't acked an answer or message: it needs the item to check them.
+   */
   closedContent: 7 * DAY,
   /** The tombstone (key_id, state) keeps "closed stays closed" working this long. */
   tombstone: 90 * DAY,
@@ -1740,9 +1743,13 @@ export class Herald {
       const contentDeleted = this.db
         .prepare(
           `UPDATE items SET envelope = NULL, preview = NULL, stored = 0, content_deleted_at = ?
-           WHERE state NOT IN ('open', 'snoozed') AND closed_at <= ? AND content_deleted_at IS NULL`
+           WHERE state NOT IN ('open', 'snoozed') AND closed_at <= ? AND content_deleted_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM events e JOIN agents a ON a.id = e.agent_id
+               WHERE e.item_id = items.id AND e.type IN ('answered', 'message') AND e.actor = 'human'
+                 AND e.id > a.acked_through AND e.at > ?)`
         )
-        .run(now, now - RETENTION.closedContent).changes;
+        .run(now, now - RETENTION.closedContent, now - RETENTION.unackedEvents).changes;
       this.dropOrphanImages();
 
       const tombstones = this.db

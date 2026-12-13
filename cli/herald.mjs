@@ -207,6 +207,7 @@ async function api(flags, token, method, urlPath, body, opts = {}) {
 async function apiOnce(flags, token, method, urlPath, body, { timeoutMs = 30_000 } = {}) {
   const url = serverUrl(flags) + urlPath;
   let res;
+  let text;
   try {
     res = await fetch(url, {
       method,
@@ -217,17 +218,20 @@ async function apiOnce(flags, token, method, urlPath, body, { timeoutMs = 30_000
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(timeoutMs),
     });
+    text = await res.text(); // the connection can also drop here
   } catch (err) {
     throw new CliError(`cannot reach ${serverUrl(flags)}: ${err.cause?.code ?? err.message}`, EXIT.network);
   }
-  const text = await res.text();
   let json = null;
   try {
     json = text ? JSON.parse(text) : null;
   } catch {
     // not JSON (a proxy error page, say)
   }
-  if (res.ok) return json;
+  if (res.ok) {
+    if (text && json === null) throw new CliError(`${serverUrl(flags)} didn't answer with JSON`, EXIT.network);
+    return json;
+  }
   const message = json?.error?.message ?? `HTTP ${res.status}`;
   const code =
     res.status === 400 ? EXIT.usage

@@ -12,8 +12,10 @@ and the paired phones and Macs.
 They see ciphertext and metadata only. They can delay, drop or withhold messages, but they cannot:
 - read an item, an answer, a message or an image;
 - forge an item, an answer or a message;
-- move an answer, message or image from one item to another;
-- pass off an answer to an earlier version, or an earlier asking, of a question as an answer to the current one.
+- move an answer, message or image from one item to another, so an answer to one key never counts for another key.
+
+They can replay an earlier version of an item, with the answer it got, **under the same key**. Callers rule that out by
+using one key per decision: see [Answers](#answers).
 
 Apple's push service sees what the server sends it (below).
 

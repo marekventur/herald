@@ -389,6 +389,14 @@ test("an item posted with the former `ask` value still reads and answers as curr
   const got = await json(["get", "legacy"]);
   assert.equal(got.answer.option_id, "y");
   assert.equal(got.answer.stale, false);
+
+  // Re-posted while still open, it gets a new version once; after that a re-post is unchanged.
+  await json([...q, "--reopen"]);
+  const db2 = new Database(dbPath);
+  db2.prepare(`UPDATE items SET content_mac = ? WHERE key_id = ?`).run(mac, kid);
+  db2.close();
+  assert.equal((await json(q)).result, "updated");
+  assert.equal((await json(q)).result, "unchanged");
 });
 
 test("events wait for the item lookup: an unreachable or failing server loses nothing", async () => {
@@ -412,6 +420,29 @@ test("events wait for the item lookup: an unreachable or failing server loses no
   assert.equal(ev.stdout, "");
   assert.equal(w.code, 7, w.stderr);
   assert.equal(w.stdout, "");
+});
+
+test("wait survives a connection that drops in the middle of an item lookup", async () => {
+  const http = await import("node:http");
+  let lookups = 0;
+  const srv = http.createServer((req, res) => {
+    if (req.url!.startsWith("/v1/whoami")) return void res.end(JSON.stringify({ agent: "hos", read_all: true }));
+    if (req.url!.startsWith("/v1/events")) {
+      return void res.end(JSON.stringify({ events: [{ id: 1, key_id: "k".repeat(22), type: "done", at: "2026-12-13T00:00:00Z", device: "x" }], acked_through: 0 }));
+    }
+    if (++lookups === 1) {
+      res.writeHead(200, { "content-length": "1000" });
+      res.write('{"item":');
+      return void setTimeout(() => res.destroy(), 50);
+    }
+    res.end(JSON.stringify({ item: { envelope: null } }));
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const r = await run(["wait", "--timeout", "20"], { HERALD_URL: `http://127.0.0.1:${(srv.address() as net.AddressInfo).port}` });
+  srv.close();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout)[0].id, 1);
+  assert.equal(lookups, 2);
 });
 
 test("sensitive agents post private items; read_all lists everything, decrypted", async () => {

@@ -37,6 +37,8 @@ describe("retention", () => {
     await h.post(agent, "q", { title: "Q?", options: [{ id: "y", label: "Y" }, { id: "n", label: "N" }] });
     await h.phoneAnswer(device, "hos", "q", { option_id: "y" });
     const kid = h.keyId("hos", "q");
+    const [answered] = await h.agentEvents(agent);
+    await h.req("POST", "/v1/events/ack", agent.token, { through: answered.id });
 
     h.clock.t += 6 * DAY;
     h.herald.applyRetention();
@@ -55,6 +57,27 @@ describe("retention", () => {
     h.herald.applyRetention();
     assert.equal(row("SELECT COUNT(*) AS n FROM items WHERE key_id = ?", kid).n, 0);
     assert.equal(row("SELECT COUNT(*) AS n FROM events").n, 0);
+  });
+
+  test("an unacked answer or message keeps its item's content, for at most 30 days", async () => {
+    const { agent, device } = await h.setup({ agent: "hos" });
+    for (const k of ["acked", "unacked"]) {
+      await h.post(agent, k, { title: "Q?", options: [{ id: "y", label: "Y" }, { id: "n", label: "N" }] });
+      await h.phoneAnswer(device, "hos", k, { option_id: "y" });
+    }
+    await h.post(agent, "todo", { title: "todo", kind: "todo", priority: "low" });
+    const todo = await h.phoneItem(device, "hos", "todo");
+    await h.req("POST", `/v1/inbox/${todo.raw.id}/done`, device.token);
+    const [first] = await h.agentEvents(agent);
+    await h.req("POST", "/v1/events/ack", agent.token, { through: first.id });
+    const kept = (k: string) => row("SELECT envelope FROM items WHERE key_id = ?", h.keyId("hos", k)).envelope !== null;
+
+    h.clock.t += 8 * DAY;
+    h.herald.applyRetention();
+    assert.deepEqual(["acked", "unacked", "todo"].map(kept), [false, true, false], "an unacked done needs no check");
+    h.clock.t += 23 * DAY;
+    h.herald.applyRetention();
+    assert.equal(kept("unacked"), false);
   });
 
   test("acked events go after 7 days, unacked ones after 30", async () => {
