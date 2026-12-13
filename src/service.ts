@@ -754,7 +754,9 @@ export class Herald {
         return { status: 200, result: "unchanged" as const, row: this.rowById(existing.id) };
       }
 
-      const revision = existing.content_mac === input.content_mac ? existing.revision : existing.revision + 1;
+      // Also on a reopen with the same content: it is a new question, so an answer to the earlier one
+      // (a late tap on its notification, or an event not read yet) must come out stale.
+      const revision = existing.revision + 1;
       const state: State = closed ? "open" : existing.state;
       this.db
         .prepare(
@@ -952,9 +954,12 @@ export class Herald {
       revision: e.revision,
       device: this.deviceName(e.device_id),
       device_id: e.device_id,
-      // The CLI checks staleness itself against its own record; this is the server's view.
+      // The item now. The CLI also checks staleness itself, against the version sealed in the item.
       item: { content_mac: e.item_content_mac, revision: e.item_revision },
-      ...(e.type === "answered" ? { answer: this.answerJson(e) } : {}),
+      // Stale as of now, not only as of the answer: the item may have been reopened since.
+      ...(e.type === "answered"
+        ? { answer: { ...this.answerJson(e), stale: e.stale === 1 || (e.shown_revision ?? 1) < e.item_revision } }
+        : {}),
       ...(e.type === "snoozed" ? { until: iso(e.until) } : {}),
       ...(e.type === "message" ? { message: { message_id: e.answer_id, envelope: e.envelope } } : {}),
     }));

@@ -57,7 +57,8 @@ herald list --open --all              # with a read_all token: every agent's ope
 ```
 
 A **stale** answer (`"stale": true`, with a `stale_reason`) was given to an older version of the item, or the CLI
-couldn't confirm it wasn't. Treat it as a reason to ask again, never as approval.
+couldn't confirm it wasn't. Treat it as a reason to ask again, never as approval. Use one key per decision (`deploy-42`,
+not `deploy`), so an answer can never be taken for an answer to something else.
 
 `herald help` has the rest. Exit codes: 0 ok, 2 usage/invalid, 3 auth, 4 not found, 5 conflict, 6 key problem,
 7 network/server.

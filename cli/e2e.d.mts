@@ -28,8 +28,6 @@ export interface Content {
   due: string | null;
   expires: string | null;
   notify_at: string | null;
-  /** Per-ask value (security review M5); set by the CLI, not by validateContent. */
-  ask?: string;
 }
 
 export interface ContentImage {
@@ -77,15 +75,14 @@ export function open(keys: Keys, additionalData: string, envelope: string): any;
 export function openAny(keyring: Keys[], additionalData: string, envelope: string): any;
 export function keyId(keys: Keys, agent: string, key: string): string;
 export function contentMac(keys: Keys, content: Content): string;
-export function newAsk(): string;
 export function validateKey(key: string): string;
 export function validateContent(key: string, input: Record<string, unknown>): Content;
 export function canonicalContent(content: Content): string;
 export function excerpt(markdown: string | null, max?: number): string | null;
 export function encryptItem(keys: Keys, agent: string, content: Content, opts?: { imageNonce?: (n: number) => Buffer }): Sealed;
 export function encryptAnswer(keys: Keys, agent: string, keyId: string, answer: Record<string, unknown>): string;
-export type StaleReason = "server_flagged" | "no_shown_version" | "unknown_current_version" | "conflicting_versions" | "older_version" | "pending_version";
-export function judgeStale(v: { server: boolean; shown?: string | null; local?: string | null; sealed?: string | null; pending?: boolean }): StaleReason | null;
+export type StaleReason = "server_flagged" | "no_shown_version" | "unknown_current_version" | "older_version";
+export function judgeStale(v: { server: boolean; shown?: string | null; sealed?: string | null }): StaleReason | null;
 
 export const MESSAGE_MAX_CHARS: number;
 export function encryptMessage(

@@ -23,7 +23,6 @@ import {
   encodeKey,
   encryptItem,
   judgeStale,
-  newAsk,
   keyId,
   newAccountKey,
   openAny,
@@ -241,7 +240,7 @@ async function apiOnce(flags, token, method, urlPath, body, { timeoutMs = 30_000
   throw new CliError(message, code, json);
 }
 
-// ---------------------------------------------------------------- agent identity and local state
+// ---------------------------------------------------------------- agent identity
 
 /** The agent a token belongs to. It is part of every key id and AAD, so it must be right: ask the server once, then cache. */
 async function whoami(flags, token) {
@@ -257,36 +256,12 @@ async function whoami(flags, token) {
   }
 }
 
-/**
- * What this machine last posted under each key: the key's name (the server
- * only knows its HMAC) and the content_mac of the current version. An answer's
- * staleness is checked against this record rather than the server's word.
- */
-function stateFile(agent, kid) {
-  return path.join(CONFIG_DIR, "state", agent, `${kid}.json`);
-}
-
-function readState(agent, kid) {
-  try {
-    return JSON.parse(fs.readFileSync(stateFile(agent, kid), "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-function writeState(agent, kid, value) {
-  const file = stateFile(agent, kid);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value) + "\n", { mode: 0o600 });
-  fs.renameSync(tmp, file);
-}
-
 // ---------------------------------------------------------------- decryption
 
-function decryptAnswer(ring, agent, kid, answer, versions) {
+/** `sealed`: the version sealed in the server's copy of the item, or null if that can't be read. */
+function decryptAnswer(ring, agent, kid, answer, sealed) {
   if (!answer) return null;
-  const base = { device: answer.device, at: answer.at };
+  const base = { device: answer.device, device_id: answer.device_id, at: answer.at };
   if (!answer.envelope) return { ...base, content_deleted: true };
   let a;
   try {
@@ -298,7 +273,7 @@ function decryptAnswer(ring, agent, kid, answer, versions) {
     option_id: a.option_id ?? null,
     option_label: a.option_label ?? null,
     text: a.text ?? null,
-    ...staleFields(judgeStale({ server: answer.stale === true, shown: a.shown_mac, ...versions })),
+    ...staleFields(judgeStale({ server: answer.stale === true, shown: a.shown_mac, sealed })),
     ...base,
   };
 }
@@ -320,10 +295,13 @@ function staleFields(reason) {
   return reason ? { stale: true, stale_reason: reason } : { stale: false };
 }
 
-/** Server item JSON (ciphertext) → what the agent sees. */
-function decryptItem(ring, item) {
-  const local = readState(item.agent, item.key_id);
+/**
+ * Server item JSON (ciphertext) → what the agent sees. `key`: the item's key, if the caller knows it; the
+ * server doesn't, so once the content is deleted it can't be told from `key_id` alone.
+ */
+function decryptItem(ring, item, key = null) {
   const meta = {
+    key_id: item.key_id,
     agent: item.agent,
     priority: item.priority,
     notify_at: item.notify_at,
@@ -336,12 +314,12 @@ function decryptItem(ring, item) {
     closed_at: item.closed_at,
     closed_by: item.closed_by,
   };
-  if (!item.envelope) return { key: local?.key ?? null, key_id: item.key_id, ...meta, content_deleted: true };
+  if (!item.envelope) return { key, ...meta, content_deleted: true };
   let c;
   try {
     c = openAny(ring, aad.item(item.agent, item.key_id), item.envelope);
   } catch (err) {
-    return { key: local?.key ?? null, key_id: item.key_id, ...meta, error: err.code ?? "undecryptable", message: err.message };
+    return { key, ...meta, error: err.code ?? "undecryptable", message: err.message };
   }
   return {
     key: c.key,
@@ -355,7 +333,7 @@ function decryptItem(ring, item) {
     group: c.group,
     links: c.links,
     due: c.due,
-    answer: decryptAnswer(ring, item.agent, item.key_id, item.answer, { local: local?.content_mac, sealed: c.mac, pending: !!local?.pending_ask }),
+    answer: decryptAnswer(ring, item.agent, item.key_id, item.answer, c.mac ?? null),
     ...(item.messages?.length ? { messages: decryptMessages(ring, item.agent, item.key_id, item.messages) } : {}),
   };
 }
@@ -372,39 +350,37 @@ function checkAgents(flags, r) {
   if (flags.agents !== undefined && !r.agents) throw new CliError("this server doesn't support --agents; update it", EXIT.other);
 }
 
+/**
+ * The item's key and current version, as sealed in the server's copy. Both null when there is nothing to
+ * read (content deleted, or sealed with a key this machine doesn't have): the event must still be delivered,
+ * or it could never be acked, and an answer then comes out stale. Any other failure (the server is
+ * unreachable, say) is thrown: events are read again until acked, so nothing is lost by trying later.
+ */
+async function sealedItem(flags, token, ring, agent, kid, query) {
+  try {
+    const r = await api(flags, token, "GET", `/v1/items/${kid}${query}`);
+    if (!r.item.envelope) return { key: null, sealed: null };
+    const c = openAny(ring, aad.item(agent, kid), r.item.envelope);
+    return { key: c.key ?? null, sealed: c.mac ?? null };
+  } catch (err) {
+    if (err instanceof E2EError || (err instanceof CliError && err.code === EXIT.notFound)) return { key: null, sealed: null };
+    throw err;
+  }
+}
+
 /** Server events → what the agent sees: the item's key, and the answer decrypted and checked. */
 async function decryptEvents(flags, token, ring, me, events) {
   const out = [];
+  const items = new Map(); // one request per item, however many events it has
   for (const e of events) {
     const agent = e.agent ?? me.agent; // named only with --agents
-    const other = agent !== me.agent;
-    const local = readState(agent, e.key_id);
-    let key = local?.key ?? null;
-    let sealed = null;
-    if (e.type === "answered" || !key) {
-      // The current version as sealed in the server's copy: needed for every
-      // answer (see judgeStale), and for the key's name when this machine has
-      // no record of it (posted elsewhere, or the state file was lost).
-      try {
-        const r = await api(flags, token, "GET", `/v1/items/${e.key_id}${other ? `?agent=${enc(agent)}` : ""}`);
-        if (r.item.envelope) {
-          const c = openAny(ring, aad.item(agent, e.key_id), r.item.envelope);
-          sealed = c.mac ?? null;
-          if (!key && c.key) {
-            key = c.key;
-            // Remember the name only. The version stays unknown locally, so a
-            // later answer is still judged against the sealed copy. Another
-            // agent's records are its own to write.
-            if (!other) writeState(agent, e.key_id, { key, from: "server" });
-          }
-        }
-      } catch {
-        // Keep going: the event must still be delivered, or it can never be
-        // acked. Without a sealed version an answer can only come out stale.
-      }
+    const id = `${agent}/${e.key_id}`;
+    if (!items.has(id)) {
+      items.set(id, await sealedItem(flags, token, ring, agent, e.key_id, agent !== me.agent ? `?agent=${enc(agent)}` : ""));
     }
-    const ev = { id: e.id, ...(e.agent ? { agent: e.agent } : {}), key, ...(key ? {} : { key_id: e.key_id }), type: e.type, at: e.at, device: e.device };
-    if (e.type === "answered") Object.assign(ev, decryptAnswer(ring, agent, e.key_id, e.answer, { local: local?.content_mac, sealed, pending: !!local?.pending_ask }));
+    const { key, sealed } = items.get(id);
+    const ev = { id: e.id, ...(e.agent ? { agent: e.agent } : {}), key, key_id: e.key_id, type: e.type, at: e.at, device: e.device };
+    if (e.type === "answered") Object.assign(ev, decryptAnswer(ring, agent, e.key_id, e.answer, sealed));
     if (e.type === "snoozed") ev.until = e.until;
     if (e.type === "message") {
       if (!e.message?.envelope) ev.content_deleted = true;
@@ -512,24 +488,7 @@ function contentFromFlags(flags, me) {
 async function postItem(flags, token, content, opts = {}) {
   const ring = keyring();
   const me = await whoami(flags, token);
-  // Security review M5: a fresh `ask` for every new question, so an old answer can't pass for an
-  // answer to this one. Reused while this machine's record says it is the same asking, so an
-  // unchanged re-post stays unchanged. New when there is no current record (a new key, another
-  // machine, after `herald delete`) or on --reopen, also when the item is in fact still open: the
-  // server's word on its state can't decide this, or a hostile server could claim "open" to keep
-  // the old ask. A record from before `ask` existed has none, and the item keeps its old mac until
-  // it is reopened.
-  //
-  // A new ask is saved as `pending_ask` before the PUT, and every post reuses it until a PUT is
-  // confirmed. Otherwise a lost response to `--reopen` followed by a plain re-post would put the
-  // earlier asking's mac back on an item the server had already reopened.
-  const kid = keyIdFor(ring, me.agent, content.key);
-  const local = readState(me.agent, kid);
-  const ask = local?.pending_ask ?? (opts.reopen || !local?.content_mac ? newAsk() : local.ask);
-  if (ask && ask !== local?.ask && ask !== local?.pending_ask) {
-    writeState(me.agent, kid, { ...(local ?? {}), key: content.key, pending_ask: ask });
-  }
-  const sealed = encryptItem(ring[0], me.agent, ask ? { ...content, ask } : content);
+  const sealed = encryptItem(ring[0], me.agent, content);
   const r = await api(flags, token, "PUT", `/v1/items/${sealed.key_id}`, {
     envelope: sealed.envelope,
     preview: sealed.preview,
@@ -541,41 +500,8 @@ async function postItem(flags, token, content, opts = {}) {
     reopen: !!opts.reopen,
     images: sealed.images,
   });
-  if (r.result !== "closed") {
-    // Confirmed: the pending ask (if any) is now the current one.
-    writeState(me.agent, sealed.key_id, { key: content.key, content_mac: sealed.content_mac, revision: r.item.revision, ask });
-    // Only when the new item is live: if the human closed it, the old one stays as it is.
-    await retireOldKeyTwin(flags, token, ring, me.agent, content.key);
-  } else if (opts.reopen) {
-    // A server that follows the protocol always reopens on --reopen. "closed" here may be a hostile
-    // server trying to make the CLI forget the new ask, so keep pending_ask and stop.
-    throw new CliError(
-      `the server answered "closed" to --reopen for ${content.key}, which it never should. The new asking stays ` +
-        `pending: answers for this key are stale (pending_version) until a post is confirmed.`,
-      EXIT.conflict
-    );
-  } else {
-    // The server kept the closed item. If its sealed copy is the pending asking, an earlier --reopen
-    // did go through (only its response was lost): that asking is current. If a pending ask was
-    // already here before this post, a "closed" can't prove that reopen didn't happen: keep it
-    // (answers stay pending_version; `herald delete` clears it). Only an ask made by this very post
-    // is known never to have been asked: then put back what was here before.
-    let sealedMac = null;
-    try {
-      if (r.item.envelope) sealedMac = openAny(ring, aad.item(me.agent, kid), r.item.envelope).mac ?? null;
-    } catch {
-      // unreadable: not the pending asking
-    }
-    if (local?.pending_ask && sealedMac === sealed.content_mac) {
-      writeState(me.agent, kid, { key: content.key, content_mac: sealed.content_mac, revision: r.item.revision, ask });
-    } else if (local?.pending_ask) {
-      // keep the record as it is, pending ask included
-    } else {
-      const { pending_ask: _dropped, ...before } = local ?? {};
-      if (local) writeState(me.agent, kid, before);
-      else fs.rmSync(stateFile(me.agent, kid), { force: true });
-    }
-  }
+  // Only when the new item is live: if the human closed it, the old one stays as it is.
+  if (r.result !== "closed") await retireOldKeyTwin(flags, token, ring, me.agent, content.key);
   return r;
 }
 
@@ -674,10 +600,6 @@ const COMMANDS = {
     const ring = keyring();
     const kid = keyIdFor(ring, me.agent, key);
     const r = await api(flags, token, "DELETE", `/v1/items/${kid}`);
-    // The next post under this key is a new question: forget its version and `ask` (security
-    // review M5), but keep the key's name, which the server doesn't know.
-    const local = readState(me.agent, kid);
-    writeState(me.agent, kid, { key: local?.key ?? key });
     out(flags, { key, state: r.item.state, content_deleted: r.item.content_deleted }, (i) => `${i.key} deleted`);
   },
 
@@ -703,7 +625,7 @@ const COMMANDS = {
     const agent = flags.agent ?? me.agent;
     const q = flags.agent ? `?agent=${enc(flags.agent)}` : "";
     const r = await api(flags, token, "GET", `/v1/items/${keyIdFor(ring, agent, key)}${q}`);
-    out(flags, decryptItem(ring, r.item), null);
+    out(flags, decryptItem(ring, r.item, key), null);
   },
 
   async events({ flags }) {
@@ -1038,6 +960,7 @@ Agent commands (token: HERALD_TOKEN, or ~/.config/herald/$HERALD_AGENT.token, or
               [--kind notice|todo|question] [--option id:Label ...] [--recommend id] [--allow-text]
               [--priority low|normal|high|critical] [--due WHEN] [--expires WHEN] [--notify-at WHEN]
               [--link label=url ...] [--image FILE [--alt TEXT] ...] [--group G] [--private] [--realert] [--reopen]
+                                                       use one key per decision (deploy-42, not deploy)
   herald resolve K [--state done|dismissed]
   herald delete K                                      wipe its content from the server now
   herald list [--open | --state S] [--all | --agent NAME]
