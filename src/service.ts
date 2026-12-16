@@ -56,6 +56,7 @@ export interface AgentRow {
   revoked_at: number | null;
   tier: TierName;
   priority_cap: Priority;
+  key_kid: string | null;
 }
 
 export interface DeviceRow {
@@ -377,10 +378,17 @@ export class Herald {
   }
 
   private agentJson(a: AgentRow) {
-    return { name: a.name, max_priority: a.max_priority, tier: a.tier, priority_cap: a.priority_cap, revoked: a.revoked_at !== null };
+    return {
+      name: a.name,
+      max_priority: a.max_priority,
+      tier: a.tier,
+      priority_cap: a.priority_cap,
+      key_kid: a.key_kid,
+      revoked: a.revoked_at !== null,
+    };
   }
 
-  /** Admin: an agent's quota tier and priority cap (`herald agent set`). */
+  /** Admin: an agent's quota tier and priority cap (`herald agent set`), and its own key's kid (`herald agent key`). */
   setAgent(accountId: number, name: string, input: Record<string, unknown>) {
     const agent = this.agentByName(accountId, name);
     if (input.tier !== undefined) {
@@ -394,6 +402,12 @@ export class Herald {
         throw new HttpError(400, "invalid", `priority_cap must be one of ${PRIORITIES.join(", ")}`);
       }
       this.db.prepare(`UPDATE agents SET priority_cap = ? WHERE id = ?`).run(input.priority_cap, agent.id);
+    }
+    if (input.key_kid !== undefined) {
+      if (input.key_kid !== null && !(typeof input.key_kid === "string" && /^[0-9a-f]{8}$/.test(input.key_kid))) {
+        throw new HttpError(400, "invalid", "key_kid must be 8 lowercase hex characters, or null");
+      }
+      this.db.prepare(`UPDATE agents SET key_kid = ? WHERE id = ?`).run(input.key_kid, agent.id);
     }
     return this.agentJson(this.agentByName(accountId, name));
   }
@@ -1157,7 +1171,8 @@ export class Herald {
    */
   badge(accountId: number): number {
     // Items sealed with a replaced key don't count: the phone lists them apart. An envelope is
-    // "hv1.<kid>.…", and kid is the first 4 bytes of the key fingerprint, in lowercase hex.
+    // "hv1.<kid>.…", and kid is the first 4 bytes of the key fingerprint, in lowercase hex. An agent with
+    // its own key (agents.key_kid) seals with that one instead.
     const fp = (this.db.prepare(`SELECT key_fingerprint FROM accounts WHERE id = ?`).get(accountId) as
       | { key_fingerprint: string | null }
       | undefined)?.key_fingerprint;
@@ -1165,9 +1180,10 @@ export class Herald {
     return (
       this.db
         .prepare(
-          `SELECT COUNT(*) AS n FROM items
-            WHERE account_id = ? AND state = 'open' AND (notify_at IS NULL OR notify_at <= ?)
-              AND (? IS NULL OR envelope IS NULL OR substr(envelope, 1, 13) = 'hv1.' || ? || '.')`,
+          `SELECT COUNT(*) AS n FROM items i JOIN agents a ON a.id = i.agent_id
+            WHERE i.account_id = ? AND i.state = 'open' AND (i.notify_at IS NULL OR i.notify_at <= ?)
+              AND (? IS NULL OR i.envelope IS NULL OR substr(i.envelope, 1, 13) = 'hv1.' || ? || '.'
+                   OR substr(i.envelope, 1, 13) = 'hv1.' || a.key_kid || '.')`,
         )
         .get(accountId, this.now(), kid, kid) as { n: number }
     ).n;

@@ -3,7 +3,7 @@ import Foundation
 import HeraldCore
 import Testing
 
-/// vectors.json is written by scripts/test-vectors.mjs from cli/e2e.mjs, the agent side.
+/// vectors.json is written by scripts/test-vectors.mjs from packages/client/e2e.mjs, the agent side.
 struct Vectors: Decodable {
     struct KeyIdCase: Decodable { let agent, key, key_id: String }
     struct EnvelopeCase: Decodable { let role, agent, key_id, aad, plaintext, nonce_hex, envelope: String }
@@ -14,6 +14,8 @@ struct Vectors: Decodable {
     let envelopes: [EnvelopeCase]
     let image: ImageCase
     let message: MessageCase
+    struct AgentKeyCase: Decodable { let agent, key, kid, key_id, additional_data, plaintext, nonce_hex, envelope: String }
+    let agent_key: AgentKeyCase
 
     static let shared: Vectors = {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("vectors.json")
@@ -45,6 +47,17 @@ struct CrossLanguage {
         #expect(v.key.kid == v.kid)
         #expect(v.key.fingerprint == v.fingerprint)
         #expect(v.key.encoded == v.account_key)
+    }
+
+    @Test func agentKeys() throws {
+        let c = v.agent_key
+        let derived = v.key.agentKey(c.agent)
+        #expect(derived.encoded == c.key)
+        #expect(derived.kid == c.kid)
+        #expect(derived.keyId(agent: c.agent, key: "refund-17") == c.key_id)
+        let nonce = try AES.GCM.Nonce(data: Data(hex: c.nonce_hex))
+        #expect(try derived.seal(Data(c.plaintext.utf8), additionalData: c.additional_data, nonce: nonce) == c.envelope)
+        #expect(throws: HeraldCryptoError.self) { try v.key.open(c.envelope, additionalData: c.additional_data) }
     }
 
     @Test func keyIds() {

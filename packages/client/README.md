@@ -11,7 +11,7 @@ import { Herald, HeraldError } from "herald-client";
 const herald = new Herald({
   url: "https://herald.example.com",
   token: process.env.HERALD_TOKEN, // the agent's token (ha_...)
-  key: process.env.HERALD_KEY,     // the account key, as `herald key show` prints it
+  key: process.env.HERALD_KEY,     // this agent's own key, from `herald agent key NAME`
 });
 
 await herald.post({
@@ -54,7 +54,9 @@ asking different things under one key can each take the other's answer for their
 ## API
 
 - `new Herald({ url, token, key?, previousKey?, identity?, private?, onRateLimit?, fetch? })`. `key` is the base64url
-  text or the 32 bytes (a `Buffer` or `Uint8Array`); only `ack` and `identity` work without it. `previousKey` reads what was sealed before a key
+  text or the 32 bytes (a `Buffer` or `Uint8Array`). For an app, give it the agent's own key from
+  `herald agent key NAME`, not the account key: then it can only read that agent's items. Given the account key, the
+  client also reads other agents' items (with a `read_all` token), including those sealed with their own keys; only `ack` and `identity` work without it. `previousKey` reads what was sealed before a key
   rotation. `identity: { agent, read_all }` saves one request if you already know it.
   - **`private: true` for an agent added with `herald agent add --sensitive`.** Its items then keep their title and
     preview off the lock screen unless an item sets `private: false`. The CLI applies this from its config; the

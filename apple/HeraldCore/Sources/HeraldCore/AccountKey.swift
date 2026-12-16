@@ -16,7 +16,7 @@ public enum HeraldCryptoError: Error, Equatable, Sendable {
 }
 
 /// The account key shared by the CLI and every phone, and what is derived from it.
-/// See cli/e2e.mjs for the construction; vectors.json keeps the two in step.
+/// See packages/client/e2e.mjs for the construction; vectors.json keeps the two in step.
 public struct AccountKey: Sendable {
     /// The 32 raw bytes. Keep in the keychain; never send anywhere.
     public let rawValue: Data
@@ -55,6 +55,15 @@ public struct AccountKey: Sendable {
     }
 
     public var encoded: String { Base64URL.encode(rawValue) }
+
+    /// An agent's own key, derived from this account key (e2e.mjs agentKey). An app that should see only its own
+    /// items holds it instead of the account key. The phone opens such an agent's items with it, picked by kid, and
+    /// seals every answer and message with it, so the agent can read them whichever key it holds.
+    public func agentKey(_ agent: String) -> AccountKey {
+        let raw = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: rawValue), salt: Data(),
+                                         info: Data("herald/v1/agent|\(agent)".utf8), outputByteCount: 32)
+        return try! AccountKey(rawValue: raw.withUnsafeBytes { Data($0) }) // always 32 bytes
+    }
 
     /// What the server knows an item by instead of its key (the phone gets it from the server; this is for checks).
     /// What the server stores an image under (cli/e2e.mjs imageId).

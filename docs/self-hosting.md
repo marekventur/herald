@@ -79,6 +79,11 @@ Both refuse to print to a pipe or as JSON unless given `--print-secret`.
   their agent posts them; until then the app lists them apart, under "Sealed with your old key". While `key.prev`
   exists, each post also deletes the old copy of its item if the human hasn't touched it. Once the old items are
   gone, delete `key.prev`.
+- **Give an app its agent's key, not the account key**: `herald agent add quiz-app`, then
+  `herald agent key quiz-app`. Store it as the app's secret, next to its token. Only that agent's items can be read
+  with it. The command also tells the server the key's public `kid`, so the badge counts those items. After
+  `herald key rotate`, run it again for each app: agent keys derive from the account key. Phones need an app version
+  that knows agent keys (December 2026 or later).
 - **A lost key** makes everything on the server unreadable. Make a new one with `herald init --force`, add the
   devices again, and let agents re-post their open items. Unacked answers are lost.
 

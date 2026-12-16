@@ -68,10 +68,32 @@ struct APIClientTests {
         #expect(body["shown_revision"] as? Int == 1)
         let envelope = try #require(body["envelope"] as? String)
         #expect(!envelope.contains("Deploy"))
-        let opened = try c.key.open(AnswerContent.self, from: envelope, role: .answer, agent: item.agent, keyId: item.key_id)
+        #expect(Envelope.kid(of: envelope) == c.key.agentKey(item.agent).kid, "sealed with the agent's own key")
+        let opened = try c.key.agentKey(item.agent).open(AnswerContent.self, from: envelope, role: .answer, agent: item.agent, keyId: item.key_id)
         #expect(opened.optionId == "yes")
         #expect(opened.shownMac == v.content_mac)
         #expect(opened.deviceId == "6f1c2a7e-0b8d-4c55-9a2e-3d1f00c0ffee", "lowercase, as the server stores it")
+    }
+
+    @Test func decryptPicksTheAgentsOwnKeyAndStillSpotsAnOldOne() throws {
+        let c = try client(FakeTransport([]))
+        let a = v.agent_key
+        func item(_ envelope: String) throws -> ServerItem {
+            try JSONDecoder().decode(ServerItem.self, from: Data("""
+            {"id":13,"agent":"\(a.agent)","key_id":"\(a.key_id)","envelope":"\(envelope)","preview":null,
+             "content_mac":"x","priority":"normal","notify_at":null,"expires_at":null,"state":"open",
+             "snooze_until":null,"revision":1,"created_at":"2026-12-08T08:00:00.000Z","updated_at":"2026-12-08T08:00:00.000Z",
+             "last_posted_at":"2026-12-08T08:00:00.000Z","closed_at":null,"closed_by":null,"content_deleted":false,"answer":null}
+            """.utf8))
+        }
+        let d = c.decrypt(try item(a.envelope))
+        #expect(d.error == nil)
+        #expect(d.content?.title == "Refund order 17?")
+        #expect(!d.isOldKey)
+        // Sealed with some other key: neither the account's nor this agent's.
+        let other = try AccountKey(rawValue: Data(repeating: 7, count: 32))
+        let foreign = try other.seal(Data(a.plaintext.utf8), additionalData: a.additional_data)
+        #expect(c.decrypt(try item(foreign)).isOldKey)
     }
 
     @Test func errorsComeBackTyped() async throws {

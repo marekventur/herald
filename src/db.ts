@@ -222,6 +222,12 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE items ADD COLUMN seen_at INTEGER;
   `,
+  // 2026-12-16: an agent that seals with its own key (derived from the account key for that agent, so an
+  // app holds only its own) has that key's kid here. Public: it only tags envelopes. The badge counts an
+  // item if its envelope carries the account key's kid or its agent's.
+  `
+  ALTER TABLE agents ADD COLUMN key_kid TEXT;
+  `,
 ];
 
 /** `upTo` is for tests that need a database as an older version left it. */
