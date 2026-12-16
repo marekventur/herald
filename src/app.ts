@@ -198,7 +198,7 @@ export function createApp(herald: Herald, opts: { bodyDeadlineMs?: number } = {}
 
   agent.put("/items/:keyId", express.json({ limit: ITEM_BODY_LIMIT }), (req, res) => {
     const out = herald.upsertItem(agentOf(req).agent, req.params.keyId, req.body ?? {});
-    res.status(out.status).json({ result: out.result, item: out.item });
+    res.status(out.status).json({ result: out.result, item: out.item, ...(out.warning ? { warning: out.warning } : {}) });
   });
   agent.get("/items", (req, res) => {
     const a = agentOf(req);

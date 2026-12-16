@@ -161,6 +161,9 @@ Body: the fields above, plus two flags:
 | 200 | `closed` | the item is closed and `reopen` was not set. **Nothing changed**; `item` shows the state and any answer. This is how an agent learns to stop asking. |
 | 200 | `reopened` | `reopen: true` on a closed or deleted item; `revision` + 1, also when the content is the same. On an item that is still open, `reopen` does nothing. |
 
+The response may also carry `warning`: for now only when the agent has its own key registered (`key_kid`) and the
+envelope was sealed with another, which usually means the account key was used by mistake. The CLI prints it.
+
 ### `GET /v1/items?state=open|closed|<state>&agent=all|<name>`
 
 This agent's items, newest first (max 500). `agent=` needs a token with the `read_all` grant.

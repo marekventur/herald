@@ -307,6 +307,7 @@ const COMMANDS = {
     const herald = await client(flags);
     const input = contentFromFlags(flags, await herald.identity());
     const r = await herald.post(input, { realert: flags.realert, reopen: flags.reopen });
+    if (r.warning) process.stderr.write(`herald: warning: ${r.warning}\n`);
     const { state, revision, closed_at, closed_by } = r.item;
     if (r.result === "closed") {
       // Not an error: the human already dealt with it. Tell the agent to stop.
@@ -561,8 +562,6 @@ const COMMANDS = {
               "it can't reach or read them, and re-posting them makes duplicates. Close them first, or use a new agent.\n"
           );
         }
-        // The server learns the kid (public), so the badge counts this agent's items.
-        await api(flags, tok, "PATCH", `/v1/admin/agents/${enc(name)}`, { key_kid: kid });
         if (flags.json) out(flags, { agent: name, key: encodeKey(raw), kid }, null);
         else if (!process.stdout.isTTY) process.stdout.write(encodeKey(raw) + "\n"); // --print-secret into a pipe: the key alone
         else {
@@ -571,6 +570,14 @@ const COMMANDS = {
               "Give it to the app as its Herald key, in place of the account key. It reads and writes only " +
               `${name}'s items.\nRotating the account key changes it: run this again then.\n`
           );
+        }
+        // After the key is out: if registering fails, it can simply be run again (the key is the same).
+        // The server learns the kid (public), so the badge counts this agent's items.
+        try {
+          await api(flags, tok, "PATCH", `/v1/admin/agents/${enc(name)}`, { key_kid: kid });
+        } catch (err) {
+          err.message = `the key was printed, but registering its kid failed (run this again): ${err.message}`;
+          throw err;
         }
         return;
       }

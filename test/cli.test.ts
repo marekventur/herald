@@ -158,6 +158,9 @@ test("agent key: refused without a terminal, derived from the account key, kid r
   const warned = await run(["agent", "key", "app0", "--print-secret", "--json"]);
   assert.equal(warned.code, 0);
   assert.match(warned.stderr, /app0 has 1 open item/);
+  const mistaken = await run(["post", "--as", "app0", "--key", "k2", "--title", "with the account key again"]);
+  assert.equal(mistaken.code, 0);
+  assert.match(mistaken.stderr, /warning: app0 has its own key/);
   assert.doesNotMatch((await run(["agent", "key", "app1", "--print-secret", "--json"])).stderr, /warning/);
   const refused = await run(["agent", "key", "app1"]);
   assert.equal(refused.code, 2);

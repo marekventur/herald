@@ -130,7 +130,7 @@ export class Herald {
   readonly url: string;
   request(method: string, path: string, body?: unknown, opts?: RequestOptions): Promise<any>;
   identity(): Promise<Identity>;
-  post(input: PostInput, opts?: { reopen?: boolean; realert?: boolean }): Promise<{ result: "created" | "updated" | "unchanged" | "reopened" | "closed"; item: any }>;
+  post(input: PostInput, opts?: { reopen?: boolean; realert?: boolean }): Promise<{ result: "created" | "updated" | "unchanged" | "reopened" | "closed"; item: any; warning?: string }>;
   resolve(key: string, state?: "done" | "dismissed"): Promise<any>;
   /** Pass the same `messageId` when retrying, or a retry can post the message twice. */
   reply(key: string, text: string, opts?: { close?: "done" | "dismissed"; messageId?: string }): Promise<{ item: any }>;
