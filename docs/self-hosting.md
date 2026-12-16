@@ -51,7 +51,7 @@ npm run admin -- bootstrap NAME    # prints the admin token once
 On the agent's machine:
 
 ```bash
-ln -s "$PWD/cli/herald.mjs" ~/bin/herald
+ln -s "$PWD/cli/herald.mjs" ~/bin/herald   # a link, not a copy: the CLI imports ../packages/client
 mkdir -p ~/.config/herald && chmod 700 ~/.config/herald
 echo '{"url": "https://herald.example.com"}' > ~/.config/herald/config.json
 (umask 077; echo "hk_…" > ~/.config/herald/admin.token)
@@ -95,6 +95,9 @@ not dropped, until that's fixed.
 
 Update the server before the CLI. The CLI from December 13, 2026 on relies on the server to make every reopen a new
 version: with an older server, an earlier answer to a question reopened word for word could pass as current.
+
+The CLI needs `packages/client/` beside `cli/`, as in the repository: keep the two together (a checkout, or a link to
+`cli/herald.mjs` in one). A copy of `cli/herald.mjs` on its own fails with `ERR_MODULE_NOT_FOUND`.
 
 Older CLIs kept a file per item in `~/.config/herald/state/<agent>/`. They are no longer used and can be deleted.
 

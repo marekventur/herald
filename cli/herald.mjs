@@ -2,8 +2,9 @@
 // herald: the agent-side CLI. Dependency-free (Node >= 22), apart from an
 // optional QR renderer for `herald device add`. See docs/api.md and README.md.
 //
-// Content is end-to-end encrypted here (cli/e2e.mjs) with the account key in
-// ~/.config/herald/key; the server only ever sees ciphertext.
+// A thin wrapper around the client library (packages/client): config files, flags, output and exit codes
+// live here. Content is end-to-end encrypted with the account key in ~/.config/herald/key; the server only
+// ever sees ciphertext.
 //
 // Exit codes: 0 ok (including `wait` timing out with []), 2 usage/invalid,
 // 3 auth, 4 not found, 5 conflict, 6 key problem, 7 network/server (safe to
@@ -14,20 +15,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
-  E2EError,
-  aad,
-  decodeKey,
-  encryptMessage,
-  deriveKeys,
-  encodeKey,
-  encryptItem,
-  judgeStale,
-  keyId,
-  newAccountKey,
-  openAny,
-  validateContent,
-} from "./e2e.mjs";
+import { E2EError, decodeKey, deriveKeys, encodeKey, newAccountKey } from "../packages/client/e2e.mjs";
+import { Herald, HeraldError, request } from "../packages/client/index.mjs";
 
 // 8: refused by a quota or because the server is short of storage. Not worth retrying as is.
 const EXIT = { ok: 0, other: 1, usage: 2, auth: 3, notFound: 4, conflict: 5, key: 6, network: 7, refused: 8 };
@@ -191,223 +180,41 @@ function keyring() {
 
 // ---------------------------------------------------------------- http
 
-async function api(flags, token, method, urlPath, body, opts = {}) {
-  try {
-    return await apiOnce(flags, token, method, urlPath, body, opts);
-  } catch (err) {
-    // A write rate limit: wait as told (up to a minute) and try once more. Quotas are not retried.
-    const retry = err instanceof CliError && err.body?.error?.code === "rate_limited" ? Number(err.body.error.retry_after) : 0;
-    if (!(retry > 0 && retry <= 60)) throw err;
-    if (process.stderr.isTTY) process.stderr.write(`herald: rate limited; retrying in ${retry}s\n`);
-    await new Promise((r) => setTimeout(r, retry * 1000));
-    return apiOnce(flags, token, method, urlPath, body, opts);
-  }
+const EXIT_FOR = { usage: EXIT.usage, auth: EXIT.auth, not_found: EXIT.notFound, conflict: EXIT.conflict, refused: EXIT.refused, network: EXIT.network, key: EXIT.key, other: EXIT.other };
+
+function rateLimitNotice(seconds) {
+  if (process.stderr.isTTY) process.stderr.write(`herald: rate limited; retrying in ${seconds}s\n`);
 }
 
-async function apiOnce(flags, token, method, urlPath, body, { timeoutMs = 30_000 } = {}) {
-  const url = serverUrl(flags) + urlPath;
-  let res;
-  let text;
-  try {
-    res = await fetch(url, {
-      method,
-      headers: {
-        authorization: `Bearer ${token}`,
-        ...(body !== undefined ? { "content-type": "application/json" } : {}),
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    text = await res.text(); // the connection can also drop here
-  } catch (err) {
-    throw new CliError(`cannot reach ${serverUrl(flags)}: ${err.cause?.code ?? err.message}`, EXIT.network);
-  }
-  let json = null;
-  try {
-    json = text ? JSON.parse(text) : null;
-  } catch {
-    // not JSON (a proxy error page, say)
-  }
-  if (res.ok) {
-    if (text && json === null) throw new CliError(`${serverUrl(flags)} didn't answer with JSON`, EXIT.network);
-    return json;
-  }
-  const message = json?.error?.message ?? `HTTP ${res.status}`;
-  const code =
-    res.status === 400 ? EXIT.usage
-    : res.status === 401 || res.status === 403 || json?.error?.code === "bad_token_blocked" ? EXIT.auth
-    : res.status === 404 ? EXIT.notFound
-    : res.status === 409 ? EXIT.conflict
-    : json?.error?.code === "quota" || res.status === 507 ? EXIT.refused
-    : res.status >= 500 || res.status === 429 ? EXIT.network
-    : EXIT.other;
-  throw new CliError(message, code, json);
+/** A request with any token (the admin commands use this). */
+function api(flags, token, method, urlPath, body, opts = {}) {
+  return request({ url: serverUrl(flags), token }, method, urlPath, body, { onRateLimit: rateLimitNotice, ...opts });
 }
 
-// ---------------------------------------------------------------- agent identity
+// ---------------------------------------------------------------- the client
 
-/** The agent a token belongs to. It is part of every key id and AAD, so it must be right: ask the server once, then cache. */
-async function whoami(flags, token) {
+/**
+ * The library, set up from the config directory and the flags. `key: false` for commands that need no account key
+ * (ack, whoami). The agent's name comes from the server once and is cached: it is part of every key id and AAD.
+ */
+async function client(flags, { key = true } = {}) {
+  const token = agentToken(flags);
+  const url = serverUrl(flags);
+  const ring = key ? keyring() : null;
   const file = path.join(CONFIG_DIR, "state", `whoami-${crypto.createHash("sha256").update(token).digest("hex").slice(0, 16)}.json`);
+  let identity;
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    identity = JSON.parse(fs.readFileSync(file, "utf8"));
   } catch {
-    const r = await api(flags, token, "GET", "/v1/whoami");
-    const me = { agent: r.agent, read_all: r.read_all };
+    // not cached yet
+  }
+  const herald = new Herald({ url, token, key: ring?.[0], previousKey: ring?.[1], identity, onRateLimit: rateLimitNotice });
+  if (!identity && key) {
+    const me = await herald.identity();
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, JSON.stringify(me) + "\n", { mode: 0o600 });
-    return me;
   }
-}
-
-// ---------------------------------------------------------------- decryption
-
-/** `sealed`: the version sealed in the server's copy of the item, or null if that can't be read. */
-function decryptAnswer(ring, agent, kid, answer, sealed) {
-  if (!answer) return null;
-  const base = { device: answer.device, device_id: answer.device_id, at: answer.at };
-  if (!answer.envelope) return { ...base, content_deleted: true };
-  let a;
-  try {
-    a = openAny(ring, aad.answer(agent, kid), answer.envelope);
-  } catch (err) {
-    return { ...base, error: err.code ?? "undecryptable", message: err.message };
-  }
-  return {
-    option_id: a.option_id ?? null,
-    option_label: a.option_label ?? null,
-    text: a.text ?? null,
-    ...staleFields(judgeStale({ server: answer.stale === true, shown: a.shown_mac, sealed })),
-    ...base,
-  };
-}
-
-/** An item's conversation, decrypted: [{ from, text, at, seen? }]. */
-function decryptMessages(ring, agent, kid, messages) {
-  return (messages ?? []).map((m) => {
-    const base = { from: m.sender, at: m.at, ...(m.sender === "human" ? { device: m.device, seen: m.seen } : {}) };
-    try {
-      const c = openAny(ring, aad.message(agent, kid, m.sender, m.message_id), m.envelope);
-      return { ...base, text: c.text };
-    } catch (err) {
-      return { ...base, error: err.code ?? "undecryptable" };
-    }
-  });
-}
-
-function staleFields(reason) {
-  return reason ? { stale: true, stale_reason: reason } : { stale: false };
-}
-
-/**
- * Server item JSON (ciphertext) → what the agent sees. `key`: the item's key, if the caller knows it; the
- * server doesn't, so once the content is deleted it can't be told from `key_id` alone.
- */
-function decryptItem(ring, item, key = null) {
-  const meta = {
-    key_id: item.key_id,
-    agent: item.agent,
-    priority: item.priority,
-    notify_at: item.notify_at,
-    expires: item.expires_at,
-    state: item.state,
-    snooze_until: item.snooze_until,
-    revision: item.revision,
-    created_at: item.created_at,
-    updated_at: item.updated_at,
-    closed_at: item.closed_at,
-    closed_by: item.closed_by,
-  };
-  if (!item.envelope) return { key, ...meta, content_deleted: true };
-  let c;
-  try {
-    c = openAny(ring, aad.item(item.agent, item.key_id), item.envelope);
-  } catch (err) {
-    return { key, ...meta, error: err.code ?? "undecryptable", message: err.message };
-  }
-  return {
-    key: c.key,
-    ...meta,
-    kind: c.kind,
-    title: c.title,
-    body: c.body,
-    options: c.options,
-    allow_text: c.allow_text,
-    private: c.private,
-    group: c.group,
-    links: c.links,
-    due: c.due,
-    answer: decryptAnswer(ring, item.agent, item.key_id, item.answer, c.mac ?? null),
-    ...(item.messages?.length ? { messages: decryptMessages(ring, item.agent, item.key_id, item.messages) } : {}),
-  };
-}
-
-/** `--agents a,b` as a query parameter, or "". */
-function agentsQuery(flags) {
-  if (flags.agents === undefined) return "";
-  if (!flags.agents.split(",").some((n) => n.trim())) throw new CliError("--agents needs agent names: a,b", EXIT.usage);
-  return `&agents=${enc(flags.agents)}`;
-}
-
-/** A server from before --agents ignores it and would silently cover this agent only. */
-function checkAgents(flags, r) {
-  if (flags.agents !== undefined && !r.agents) throw new CliError("this server doesn't support --agents; update it", EXIT.other);
-}
-
-/**
- * The item's key and current version, as sealed in the server's copy. Both null when there is nothing to
- * read (content deleted, or sealed with a key this machine doesn't have): the event must still be delivered,
- * or it could never be acked, and an answer then comes out stale. Any other failure (the server is
- * unreachable, say) is thrown: events are read again until acked, so nothing is lost by trying later.
- */
-async function sealedItem(flags, token, ring, agent, kid, query) {
-  try {
-    const r = await api(flags, token, "GET", `/v1/items/${kid}${query}`);
-    if (!r.item.envelope) return { key: null, sealed: null };
-    const c = openAny(ring, aad.item(agent, kid), r.item.envelope);
-    return { key: c.key ?? null, sealed: c.mac ?? null };
-  } catch (err) {
-    if (err instanceof E2EError || (err instanceof CliError && err.code === EXIT.notFound)) return { key: null, sealed: null };
-    throw err;
-  }
-}
-
-/**
- * Server events → what the agent sees: the item's key, and the answer decrypted and checked. If an item
- * can't be looked up, the events before it are returned, so one bad item doesn't hold back the rest; it
- * throws only when that is the first one. Never skips past it: acking a later event would ack it unseen.
- */
-async function decryptEvents(flags, token, ring, me, events) {
-  const out = [];
-  const items = new Map(); // one request per item, however many events it has
-  for (const e of events) {
-    const agent = e.agent ?? me.agent; // named only with --agents
-    const id = `${agent}/${e.key_id}`;
-    if (!items.has(id)) {
-      try {
-        items.set(id, await sealedItem(flags, token, ring, agent, e.key_id, agent !== me.agent ? `?agent=${enc(agent)}` : ""));
-      } catch (err) {
-        if (out.length === 0) throw err;
-        break;
-      }
-    }
-    const { key, sealed } = items.get(id);
-    const ev = { id: e.id, ...(e.agent ? { agent: e.agent } : {}), key, key_id: e.key_id, type: e.type, at: e.at, device: e.device };
-    if (e.type === "answered") Object.assign(ev, decryptAnswer(ring, agent, e.key_id, e.answer, sealed));
-    if (e.type === "snoozed") ev.until = e.until;
-    if (e.type === "message") {
-      if (!e.message?.envelope) ev.content_deleted = true;
-      else {
-        try {
-          ev.text = openAny(ring, aad.message(agent, e.key_id, "human", e.message.message_id), e.message.envelope).text;
-        } catch (err) {
-          ev.error = err.code ?? "undecryptable";
-        }
-      }
-    }
-    out.push(ev);
-  }
-  return out;
+  return herald;
 }
 
 // ---------------------------------------------------------------- output
@@ -452,7 +259,7 @@ function readBody(flags) {
 function contentFromFlags(flags, me) {
   if (!flags.key) throw new CliError("--key is required", EXIT.usage);
   if (!flags.title) throw new CliError("--title is required", EXIT.usage);
-  const input = { title: flags.title, body: readBody(flags), kind: flags.kind, priority: flags.priority, group: flags.group };
+  const input = { key: flags.key, title: flags.title, body: readBody(flags), kind: flags.kind, priority: flags.priority, group: flags.group };
   if (flags.option) {
     input.options = flags.option.map((o) => {
       const m = /^([^:]+):(.+)$/s.exec(o);
@@ -490,88 +297,32 @@ function contentFromFlags(flags, me) {
   input.due = parseWhen(flags.due, "due");
   input.expires = parseWhen(flags.expires, "expires");
   input.notify_at = parseWhen(flags["notify-at"], "notify-at");
-  try {
-    return validateContent(flags.key, input);
-  } catch (err) {
-    if (err instanceof E2EError) throw new CliError(err.message, EXIT.usage);
-    throw err;
-  }
-}
-
-async function postItem(flags, token, content, opts = {}) {
-  const ring = keyring();
-  const me = await whoami(flags, token);
-  const sealed = encryptItem(ring[0], me.agent, content);
-  const r = await api(flags, token, "PUT", `/v1/items/${sealed.key_id}`, {
-    envelope: sealed.envelope,
-    preview: sealed.preview,
-    content_mac: sealed.content_mac,
-    priority: content.priority,
-    notify_at: content.notify_at,
-    expires_at: content.expires,
-    realert: !!opts.realert,
-    reopen: !!opts.reopen,
-    images: sealed.images,
-  });
-  // Only when the new item is live: if the human closed it, the old one stays as it is.
-  if (r.result !== "closed") await retireOldKeyTwin(flags, token, ring, me.agent, content.key);
-  return r;
-}
-
-/**
- * After a key rotation the same item key maps to a new key_id, so re-posting
- * makes a new item and the old one stays on the phone, unreadable. Delete the
- * old one, but only if the human hasn't touched it (still open or snoozed, no
- * message from them): the server checks that in one transaction, so an answer
- * or message the agent hasn't read is never wiped. Best effort; never fails
- * the post. One extra request per post while key.prev exists; delete key.prev
- * once the old items are gone (docs/self-hosting.md, Keys).
- */
-async function retireOldKeyTwin(flags, token, ring, agent, key) {
-  if (ring.length < 2) return;
-  const oldKid = keyId(ring[1], agent, key);
-  try {
-    await api(flags, token, "POST", `/v1/items/${oldKid}/retire`, {}, { timeoutMs: 5_000 });
-  } catch {
-    // 404 (no old twin), 409 (the human touched it) or a network hiccup: leave it.
-  }
-}
-
-function keyIdFor(ring, agent, key) {
-  try {
-    return keyId(ring[0], agent, key);
-  } catch (err) {
-    throw new CliError(err.message, EXIT.usage);
-  }
+  return input; // the library validates it
 }
 
 const enc = encodeURIComponent;
 
 const COMMANDS = {
   async post({ flags }) {
-    const token = agentToken(flags);
-    const me = await whoami(flags, token);
-    const content = contentFromFlags(flags, me);
-    const r = await postItem(flags, token, content, { realert: flags.realert, reopen: flags.reopen });
+    const herald = await client(flags);
+    const input = contentFromFlags(flags, await herald.identity());
+    const r = await herald.post(input, { realert: flags.realert, reopen: flags.reopen });
     const { state, revision, closed_at, closed_by } = r.item;
     if (r.result === "closed") {
       // Not an error: the human already dealt with it. Tell the agent to stop.
-      out(flags, { result: "closed", key: content.key, state, closed_at, closed_by }, (v) =>
+      out(flags, { result: "closed", key: input.key, state, closed_at, closed_by }, (v) =>
         `${v.key} is ${v.state} (closed ${v.closed_at} by ${v.closed_by}); not reopened. Use --reopen to reopen it.`
       );
       return;
     }
-    out(flags, { result: r.result, key: content.key, revision, state }, (v) => `${v.result} ${v.key} (revision ${v.revision}, ${v.state})`);
+    out(flags, { result: r.result, key: input.key, revision, state }, (v) => `${v.result} ${v.key} (revision ${v.revision}, ${v.state})`);
   },
 
   async resolve({ positional, flags }) {
     const key = positional[0];
     if (!key) throw new CliError("usage: herald resolve KEY [--state done|dismissed]", EXIT.usage);
-    const token = agentToken(flags);
-    const me = await whoami(flags, token);
-    const ring = keyring();
-    const r = await api(flags, token, "POST", `/v1/items/${keyIdFor(ring, me.agent, key)}/resolve`, { state: flags.state ?? "done" });
-    out(flags, { key, state: r.item.state }, (i) => `${i.key} is ${i.state}`);
+    const item = await (await client(flags)).resolve(key, flags.state ?? "done");
+    out(flags, { key, state: item.state }, (i) => `${i.key} is ${i.state}`);
   },
 
   /**
@@ -585,22 +336,8 @@ const COMMANDS = {
     if (flags["body-file"] !== undefined) text = fs.readFileSync(flags["body-file"] === "-" ? 0 : flags["body-file"], "utf8");
     if (!key || !text.trim()) throw new CliError('usage: herald reply KEY "text" [--done|--dismiss]', EXIT.usage);
     if (flags.done && flags.dismiss) throw new CliError("--done or --dismiss, not both", EXIT.usage);
-    const token = agentToken(flags);
-    const me = await whoami(flags, token);
-    const ring = keyring();
-    const kid = keyIdFor(ring, me.agent, key);
-    const messageId = crypto.randomBytes(12).toString("base64url");
-    let envelope;
-    try {
-      envelope = encryptMessage(ring[0], me.agent, kid, "agent", messageId, text);
-    } catch (err) {
-      if (err instanceof E2EError) throw new CliError(err.message, EXIT.usage);
-      throw err;
-    }
-    let r = await api(flags, token, "POST", `/v1/items/${kid}/messages`, { message_id: messageId, envelope });
-    if (flags.done || flags.dismiss) {
-      r = await api(flags, token, "POST", `/v1/items/${kid}/resolve`, { state: flags.done ? "done" : "dismissed" });
-    }
+    const close = flags.done ? "done" : flags.dismiss ? "dismissed" : undefined;
+    const r = await (await client(flags)).reply(key, text, { close });
     out(flags, { key, state: r.item.state, messages: r.item.messages.length }, (v) => `replied under ${v.key} (${v.state})`);
   },
 
@@ -608,54 +345,35 @@ const COMMANDS = {
   async delete({ positional, flags }) {
     const key = positional[0];
     if (!key) throw new CliError("usage: herald delete KEY", EXIT.usage);
-    const token = agentToken(flags);
-    const me = await whoami(flags, token);
-    const ring = keyring();
-    const kid = keyIdFor(ring, me.agent, key);
-    const r = await api(flags, token, "DELETE", `/v1/items/${kid}`);
-    out(flags, { key, state: r.item.state, content_deleted: r.item.content_deleted }, (i) => `${i.key} deleted`);
+    const item = await (await client(flags)).delete(key);
+    out(flags, { key, state: item.state, content_deleted: item.content_deleted }, (i) => `${i.key} deleted`);
   },
 
   async list({ flags }) {
-    const token = agentToken(flags);
-    const ring = keyring();
-    const q = new URLSearchParams();
-    if (flags.open) q.set("state", "open");
-    else if (flags.state) q.set("state", flags.state);
-    if (flags.all) q.set("agent", "all");
-    else if (flags.agent) q.set("agent", flags.agent);
-    const r = await api(flags, token, "GET", `/v1/items?${q}`);
-    const items = r.items.map((i) => decryptItem(ring, i));
+    const herald = await client(flags);
+    const items = await herald.list({
+      state: flags.open ? "open" : flags.state,
+      agent: flags.all ? "all" : flags.agent,
+    });
     out(flags, items, (is) => (is.length ? is.map(itemLine).join("\n") : "(no items)"));
   },
 
   async get({ positional, flags }) {
     const key = positional[0];
     if (!key) throw new CliError("usage: herald get KEY [--agent NAME]", EXIT.usage);
-    const token = agentToken(flags);
-    const me = await whoami(flags, token);
-    const ring = keyring();
-    const agent = flags.agent ?? me.agent;
-    const q = flags.agent ? `?agent=${enc(flags.agent)}` : "";
-    const r = await api(flags, token, "GET", `/v1/items/${keyIdFor(ring, agent, key)}${q}`);
-    out(flags, decryptItem(ring, r.item, key), null);
+    out(flags, await (await client(flags)).get(key, { agent: flags.agent }), null);
   },
 
   async events({ flags }) {
-    const token = agentToken(flags);
-    const me = await whoami(flags, token);
-    const ring = keyring();
-    const q = (flags.since !== undefined ? `&after=${enc(flags.since)}` : "") + agentsQuery(flags);
-    const r = await api(flags, token, "GET", `/v1/events${q.replace("&", "?")}`);
-    checkAgents(flags, r);
+    const events = await (await client(flags)).events({ since: flags.since, agents: flags.agents });
     // Always JSON: this is for scripts.
-    process.stdout.write(JSON.stringify(await decryptEvents(flags, token, ring, me, r.events)) + "\n");
+    process.stdout.write(JSON.stringify(events) + "\n");
   },
 
   async ack({ positional, flags }) {
     const id = Number(positional[0]);
     if (!Number.isInteger(id) || id < 0) throw new CliError("usage: herald ack EVENT_ID", EXIT.usage);
-    const r = await api(flags, agentToken(flags), "POST", "/v1/events/ack", { through: id });
+    const r = await (await client(flags, { key: false })).ack(id);
     if (process.stdout.isTTY && !flags.json) process.stdout.write(`acked through ${r.acked_through}\n`);
     else process.stdout.write(JSON.stringify(r) + "\n");
   },
@@ -669,46 +387,15 @@ const COMMANDS = {
    * Those are only read, so keep your place with --since; acks stay your own.
    */
   async wait({ flags }) {
-    const token = agentToken(flags);
-    const ring = keyring();
-    const me = await whoami(flags, token);
-    const agents = agentsQuery(flags);
-    if (flags["ack-through"] !== undefined) {
-      const id = Number(flags["ack-through"]);
-      if (!Number.isInteger(id) || id < 0) throw new CliError("--ack-through needs an event id", EXIT.usage);
-      await api(flags, token, "POST", "/v1/events/ack", { through: id });
-    }
-    const total = flags.timeout !== undefined ? Number(flags.timeout) : Infinity;
-    if (Number.isNaN(total) || total < 0) throw new CliError("--timeout must be seconds", EXIT.usage);
-    let after = "";
-    if (flags.since !== undefined) {
-      const id = Number(flags.since);
-      if (!Number.isInteger(id) || id < 0) throw new CliError("--since needs an event id", EXIT.usage);
-      after = `&after=${id}`;
-    }
-    const deadline = Date.now() + total * 1000;
-    let backoff = 1000;
-    for (;;) {
-      const left = Math.ceil((deadline - Date.now()) / 1000);
-      const slice = Math.max(0, Math.min(left, 110));
-      try {
-        const r = await api(flags, token, "GET", `/v1/events/wait?timeout=${slice}${after}${agents}`, undefined, { timeoutMs: (slice + 30) * 1000 });
-        checkAgents(flags, r);
-        if (r.events.length > 0 || Date.now() >= deadline) {
-          process.stdout.write(JSON.stringify(await decryptEvents(flags, token, ring, me, r.events)) + "\n");
-          return;
-        }
-        backoff = 1000; // only now: a failing item lookup above must back off too
-      } catch (err) {
-        // Keep waiting through server restarts and network blips; give up on auth errors.
-        if (!(err instanceof CliError) || err.code !== EXIT.network) throw err;
-        // Out of time while the server is unreachable: that is an outage, not a quiet timeout.
-        if (Date.now() + backoff >= deadline) throw err;
-        process.stderr.write(`herald wait: ${err.message}; retrying in ${backoff / 1000}s\n`);
-        await new Promise((r) => setTimeout(r, backoff));
-        backoff = Math.min(backoff * 2, 60_000);
-      }
-    }
+    const herald = await client(flags);
+    const events = await herald.wait({
+      timeout: flags.timeout !== undefined ? Number(flags.timeout) : Infinity,
+      since: flags.since,
+      agents: flags.agents,
+      ackThrough: flags["ack-through"],
+      onRetry: (err, ms) => process.stderr.write(`herald wait: ${err.message}; retrying in ${ms / 1000}s\n`),
+    });
+    process.stdout.write(JSON.stringify(events) + "\n");
   },
 
   async whoami({ flags }) {
@@ -718,16 +405,16 @@ const COMMANDS = {
 
   /** A synthetic question, for checking a new device end to end. */
   async test({ flags }) {
-    const token = agentToken(flags);
+    const herald = await client(flags);
     const key = `herald-test-${new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 14)}`;
-    const content = validateContent(key, {
+    const r = await herald.post({
+      key,
       title: "Herald test: does this reach you?",
       body: "A **synthetic** test item from `herald test`. Answer it from the lock screen.",
       options: [{ id: "yes", label: "Yes", recommended: true }, { id: "no", label: "No" }],
       priority: "high",
       expires: new Date(Date.now() + 3_600_000).toISOString(),
     });
-    const r = await postItem(flags, token, content);
     out(flags, { key, result: r.result }, (v) => `posted ${v.key}; answer it on the phone, then: herald wait --timeout 300`);
   },
 
@@ -1031,6 +718,10 @@ async function main() {
     if (err instanceof CliError) {
       process.stderr.write(`herald: ${err.message}\n`);
       return err.code;
+    }
+    if (err instanceof HeraldError) {
+      process.stderr.write(`herald: ${err.message}\n`);
+      return EXIT_FOR[err.code] ?? EXIT.other;
     }
     if (err instanceof E2EError) {
       process.stderr.write(`herald: ${err.message}\n`);

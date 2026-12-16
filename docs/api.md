@@ -4,7 +4,7 @@ JSON over HTTPS. Every request carries `Authorization: Bearer <token>`. The toke
 agent, `hk_` admin, `hd_` device. Times are ISO-8601 strings; the server stores UTC.
 
 **The server relays ciphertext.** Item content and answers are end-to-end encrypted with the account key, which the
-server never sees (see [Encryption](#encryption)). Most clients should use the `herald` CLI, which does the
+server never sees (see [Encryption](#encryption)). Most clients should use the `herald` CLI or its library (`packages/client`), which do the
 encryption, rather than this API directly.
 
 Errors are always:
@@ -90,7 +90,7 @@ posted before December 13, 2026 may also carry an `ask` field; readers ignore it
 then drops the options until it fits.
 **Answer plaintext:** `{v: 1, option_id, option_label, text, shown_mac, device_id, at}`.
 
-`cli/e2e.mjs` is the reference implementation and its tests (`test/e2e.test.ts`) pin the construction.
+`packages/client/e2e.mjs` is the reference implementation and its tests (`test/e2e.test.ts`) pin the construction.
 
 ## Items
 
@@ -214,7 +214,7 @@ so an agent that dies between receiving an answer and acting on it gets the answ
 **Stale answers.** An answer is never rejected for being out of date, because a lock-screen tap cannot refresh. The
 server sets `answer.stale` when `shown_revision` (default 1) is older than the item's revision. In events it compares
 with the revision at the time of reading, so an answer read after the question was reopened is stale. The CLI then decides,
-**failing safe** (`judgeStale` in `cli/e2e.mjs`). An answer is current only if all of these hold:
+**failing safe** (`judgeStale` in `packages/client/e2e.mjs`). An answer is current only if all of these hold:
 - the server didn't flag it;
 - the `shown_mac` sealed in the answer is present;
 - that `shown_mac` equals the `mac` sealed inside the server's current item envelope.

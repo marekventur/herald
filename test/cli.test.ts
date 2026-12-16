@@ -9,7 +9,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import * as e2e from "../cli/e2e.mjs";
+import * as e2e from "../packages/client/e2e.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const CLI = path.join(ROOT, "cli", "herald.mjs");

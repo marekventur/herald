@@ -1,7 +1,7 @@
 /**
  * What the server validates. Content is end-to-end encrypted, so the server
  * checks only shapes: that envelopes look like envelopes and stay within size,
- * and the clear scheduling fields. Content rules live in cli/e2e.mjs.
+ * and the clear scheduling fields. Content rules live in packages/client/e2e.mjs.
  */
 
 export class HttpError extends Error {
@@ -33,14 +33,14 @@ const ENVELOPE_RE = /^hv1\.[0-9a-f]{8}\.[A-Za-z0-9_-]{40,}$/;
 
 /** Item envelopes: a 20 000-character body can be ~80 KB of UTF-8, then base64. */
 export const ENVELOPE_MAX = 160_000;
-/** Must leave room in APNs' 4 KB payload. Matches PREVIEW_MAX in cli/e2e.mjs. */
+/** Must leave room in APNs' 4 KB payload. Matches PREVIEW_MAX in packages/client/e2e.mjs. */
 export const PREVIEW_MAX = 2400;
 export const ANSWER_MAX = 24_000;
 /** One message's envelope (about 8,000 characters of text). */
 export const MESSAGE_MAX = 16_000;
 /** Messages kept under one item. */
 export const MAX_MESSAGES = 200;
-/** Images: 1 MB each before encryption (cli/e2e.mjs IMAGE_MAX_BYTES), so about 1.4 M characters sealed. */
+/** Images: 1 MB each before encryption (packages/client/e2e.mjs IMAGE_MAX_BYTES), so about 1.4 M characters sealed. */
 export const MAX_IMAGES = 4;
 export const IMAGE_ENVELOPE_MAX = 1_450_000;
 /** A whole item PUT with its images. */
