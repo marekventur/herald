@@ -121,6 +121,8 @@ export class Herald {
     key?: string | Buffer | Keys;
     previousKey?: string | Buffer | Keys;
     identity?: Identity;
+    /** Post private items unless an item says otherwise. Set it for an agent added with `--sensitive`. */
+    private?: boolean;
     onRateLimit?: (seconds: number) => void;
     fetch?: typeof fetch;
   });

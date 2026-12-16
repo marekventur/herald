@@ -53,9 +53,12 @@ asking different things under one key can each take the other's answer for their
 
 ## API
 
-- `new Herald({ url, token, key?, previousKey?, identity?, onRateLimit?, fetch? })`. `key` is the base64url text or
-  the 32 bytes; only `ack` and `identity` work without it. `previousKey` reads what was sealed before a key rotation.
-  `identity: { agent, read_all }` saves one request if you already know it.
+- `new Herald({ url, token, key?, previousKey?, identity?, private?, onRateLimit?, fetch? })`. `key` is the base64url
+  text or the 32 bytes; only `ack` and `identity` work without it. `previousKey` reads what was sealed before a key
+  rotation. `identity: { agent, read_all }` saves one request if you already know it.
+  - **`private: true` for an agent added with `herald agent add --sensitive`.** Its items then keep their title and
+    preview off the lock screen unless an item sets `private: false`. The CLI applies this from its config; the
+    library reads no config, so the caller must pass it.
 - `post(input, { reopen?, realert? })` creates or updates the item `input.key`. The fields are those in
   [docs/api.md](../../docs/api.md); `images` are `{ data: Buffer, alt? }`. The result is `created`, `updated`,
   `unchanged`, `reopened`, or `closed`. `closed` means the person already dealt with it: nothing changed, so stop

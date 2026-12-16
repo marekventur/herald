@@ -223,6 +223,7 @@ export class Herald {
   #keys;
   #identity;
   #onRateLimit;
+  #private;
 
   /**
    * @param {object} o
@@ -232,16 +233,19 @@ export class Herald {
    *   Needed for everything but `ack` and `identity`.
    * @param {string|Buffer} [o.previousKey]  the key before a rotation, to read what was sealed with it
    * @param {{agent: string, read_all: boolean}} [o.identity]  who the token belongs to, if known (saves a request)
+   * @param {boolean} [o.private]  post private items unless an item says otherwise: their title and preview stay off
+   *   the lock screen. Set it for an agent added with `--sensitive`; the CLI does that from its config, this can't.
    * @param {(seconds: number) => void} [o.onRateLimit]  told before a rate-limited write is retried
    * @param {typeof fetch} [o.fetch]
    */
-  constructor({ url, token, key, previousKey, identity, onRateLimit, fetch: f = globalThis.fetch } = {}) {
+  constructor({ url, token, key, previousKey, identity, private: priv = false, onRateLimit, fetch: f = globalThis.fetch } = {}) {
     if (!url) throw new HeraldError("no server URL", "usage");
     if (!token) throw new HeraldError("no agent token", "auth");
     this.url = String(url).replace(/\/+$/, "");
     this.#token = token;
     this.#fetch = f;
     this.#onRateLimit = onRateLimit;
+    this.#private = !!priv;
     this.#keys = key ? [toKeys(key, "the account key"), ...(previousKey ? [toKeys(previousKey, "the previous key")] : [])] : null;
     this.#identity = identity ? Promise.resolve(identity) : null;
   }
@@ -281,7 +285,7 @@ export class Herald {
    */
   async post(input, { reopen = false, realert = false } = {}) {
     const { key, ...rest } = input ?? {};
-    const content = asUsage(() => validateContent(key, rest));
+    const content = asUsage(() => validateContent(key, { ...rest, private: rest.private ?? this.#private }));
     const { agent } = await this.identity();
     const sealed = asUsage(() => encryptItem(this.#ring[0], agent, content));
     const r = await this.request("PUT", `/v1/items/${sealed.key_id}`, {

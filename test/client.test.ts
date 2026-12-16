@@ -91,6 +91,18 @@ describe("client library", () => {
     assert.equal(gone.content_deleted, true);
   });
 
+  test("private: true makes items private unless one says otherwise", async () => {
+    const { agent } = await h.setup({ agent: "payroll" });
+    const herald = new Herald({ url: h.base, token: agent.token, key: h.keys, private: true });
+    await herald.post({ key: "a", title: "Salary run" });
+    await herald.post({ key: "b", title: "Public note", private: false });
+    assert.equal((await herald.get("a")).private, true);
+    assert.equal((await herald.get("b")).private, false);
+    const plain = new Herald({ url: h.base, token: agent.token, key: h.keys });
+    await plain.post({ key: "c", title: "Default" });
+    assert.equal((await plain.get("c")).private, false);
+  });
+
   test("invalid content is refused before anything is sent", async () => {
     const { agent } = await h.setup({ agent: "qyg" });
     const spy = spyFetch();
