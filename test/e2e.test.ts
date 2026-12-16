@@ -1,8 +1,8 @@
-// The encryption construction (cli/e2e.mjs) on its own.
+// The encryption construction (packages/client/e2e.mjs) on its own.
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { describe, test } from "node:test";
-import * as e2e from "../cli/e2e.mjs";
+import * as e2e from "../packages/client/e2e.mjs";
 
 const key = Buffer.alloc(32, 7);
 const keys = e2e.deriveKeys(key);

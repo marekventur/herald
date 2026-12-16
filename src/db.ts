@@ -12,7 +12,7 @@ export type DB = Database.Database;
  *
  * The server never sees content. `envelope`, `preview` and answer envelopes
  * are ciphertext made by the CLI or the phone with a key the server does not
- * have (cli/e2e.mjs). Clear columns are only what scheduling, authorisation
+ * have (packages/client/e2e.mjs). Clear columns are only what scheduling, authorisation
  * and retention need. All times are integer milliseconds since the epoch.
  */
 export const MIGRATIONS: string[] = [

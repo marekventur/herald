@@ -36,7 +36,7 @@ Metadata, by design, because it schedules and routes:
   encryption key, a MAC key and a public fingerprint, which the CLI and the app both show for comparison.
 - Every piece of content is an **AES-256-GCM envelope** whose additional authenticated data binds it to its place:
   agent, item id and, for messages and images, the sender and message or image id. The construction is in
-  [api.md](api.md#encryption). `cli/e2e.mjs` is the reference implementation, and shared test vectors make the Swift
+  [api.md](api.md#encryption). `packages/client/e2e.mjs` is the reference implementation, and shared test vectors make the Swift
   app reproduce it byte for byte.
 - Each device has its own id and secret (the server stores only a hash), so it can be revoked on its own, and every
   answer says which device gave it.

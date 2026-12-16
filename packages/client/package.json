@@ -1,0 +1,22 @@
+{
+  "name": "herald-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Post end-to-end encrypted items to a Herald inbox and read the answers. No dependencies.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./index.mjs"
+    },
+    "./e2e": {
+      "types": "./e2e.d.mts",
+      "default": "./e2e.mjs"
+    }
+  },
+  "files": ["index.mjs", "index.d.mts", "e2e.mjs", "e2e.d.mts", "README.md"]
+}

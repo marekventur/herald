@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 
 /**
  * Server-side crypto is only about tokens. Content is end-to-end encrypted by
- * the CLI and the phone (cli/e2e.mjs); the server holds no content key.
+ * the CLI and the phone (packages/client/e2e.mjs); the server holds no content key.
  */
 
 /** Tokens are stored only as SHA-256 hashes. 256 bits of entropy, so no salt needed. */

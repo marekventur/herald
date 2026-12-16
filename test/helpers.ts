@@ -6,7 +6,7 @@ import { hashToken } from "../src/crypto.ts";
 import { openDb } from "../src/db.ts";
 import { LogTransport } from "../src/push/transport.ts";
 import { Herald } from "../src/service.ts";
-import * as e2e from "../cli/e2e.mjs";
+import * as e2e from "../packages/client/e2e.mjs";
 
 export { e2e };
 

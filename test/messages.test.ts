@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import * as e2e from "../cli/e2e.mjs";
+import * as e2e from "../packages/client/e2e.mjs";
 import { harness, type Agent, type Harness, type Phone } from "./helpers.ts";
 
 let h: Harness;

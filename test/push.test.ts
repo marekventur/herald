@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import type { PushTarget } from "../src/push/transport.ts";
 import { harness, NOON, type Harness } from "./helpers.ts";
 import { isQuiet, releaseTime } from "../src/quiet.ts";
-import * as e2e from "../cli/e2e.mjs";
+import * as e2e from "../packages/client/e2e.mjs";
 
 let h: Harness;
 beforeEach(async () => (h = await harness()));

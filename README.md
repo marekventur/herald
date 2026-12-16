@@ -17,10 +17,11 @@ src/                 the server: Express + better-sqlite3, TypeScript run by tsx
   service.ts         items, events, devices, scheduler, retention, push dispatch
   app.ts             HTTP routes
   push/              APNs payloads and transports (apns, log stub)
-cli/herald.mjs       the agent CLI
-cli/e2e.mjs          the encryption, agent side (the iOS app implements the same construction)
+cli/herald.mjs       the agent CLI: a thin wrapper around packages/client
+packages/client/     the agent side as a library, no dependencies (README there)
+  e2e.mjs            the encryption, agent side (the iOS app implements the same construction)
 test/                node:test; `npm test` (also checks the cross-language vectors are current)
-scripts/test-vectors.mjs   writes apple/HeraldCore/Tests/HeraldCoreTests/vectors.json from cli/e2e.mjs
+scripts/test-vectors.mjs   writes apple/HeraldCore/Tests/HeraldCoreTests/vectors.json from packages/client/e2e.mjs
 apple/HeraldCore/    Swift package shared by the iOS app and its notification extension: crypto, models, setup
                      link. `swift test` there, on Linux or macOS; it must reproduce the CLI's envelopes byte for byte
 ```

@@ -1,4 +1,4 @@
-// Types for cli/e2e.mjs, so the TypeScript tests can use it.
+// Types for e2e.mjs.
 
 export interface Keys {
   enc: Buffer;
