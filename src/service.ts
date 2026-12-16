@@ -390,6 +390,9 @@ export class Herald {
       tier: a.tier,
       priority_cap: a.priority_cap,
       key_kid: a.key_kid,
+      open_items: (
+        this.db.prepare(`SELECT COUNT(*) AS n FROM items WHERE agent_id = ? AND state IN ('open', 'snoozed')`).get(a.id) as { n: number }
+      ).n,
       revoked: a.revoked_at !== null,
     };
   }

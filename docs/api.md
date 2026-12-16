@@ -271,7 +271,7 @@ asking different things under one key can each take the other's answer for their
 |---|---|
 | `GET /v1/admin/account` | `{name, key_fingerprint, url}` |
 | `PUT /v1/admin/account` | `{key_fingerprint}`: set by `herald init` and `key rotate`. Only the fingerprint, never the key. |
-| `GET /v1/admin/agents` | list agents: `{name, max_priority, tier, priority_cap, key_kid, revoked}` |
+| `GET /v1/admin/agents` | list agents: `{name, max_priority, tier, priority_cap, key_kid, open_items, revoked}` |
 | `PATCH /v1/admin/agents/:name` | `{tier?: "standard" \| "extended", priority_cap?: priority, key_kid?: 8 hex \| null}` → `{agent}`. `key_kid`: the kid of the agent's own key, if it has one ([Encryption](#encryption)); the badge counts its items. |
 | `POST /v1/admin/agents` | `{name, read_all?, label?}` → `201 {agent, token}`; the token is shown once. Names: `[a-z0-9-]`, ≤ 48. |
 | `POST /v1/admin/agents/:name/tokens` | `{read_all?, label?}` → another token for an existing agent |

@@ -161,6 +161,11 @@ enum HeraldNotifications {
         }
         await register(messageCategoryDefinition)
         content.categoryIdentifier = messageCategory
+        // For "Reply…": the key the item is sealed with, so the reply is sealed with it without another fetch.
+        var userInfo = content.userInfo
+        userInfo[Shown.key] = Shown(mac: c.mac, revision: item.revision, options: [], kind: c.kind,
+                                    kid: item.envelope.flatMap(Envelope.kid(of:))).userInfo
+        content.userInfo = userInfo
     }
 
     static var messageCategoryDefinition: UNNotificationCategory {
@@ -274,7 +279,7 @@ enum HeraldNotifications {
                                         itemKid: shown.kid)
             } else if action == "msg", let text = (response as? UNTextInputNotificationResponse)?.userText,
                       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                try await client.sendMessage(text, itemId: info.itemId, agent: info.agent, keyId: info.keyId)
+                try await client.sendMessage(text, itemId: info.itemId, agent: info.agent, keyId: info.keyId, itemKid: shown?.kid)
             } else if action == "done" {
                 try await client.act(.done, itemId: info.itemId)
             } else if action == "dismiss" {

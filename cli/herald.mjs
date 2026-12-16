@@ -473,6 +473,7 @@ const COMMANDS = {
           "1. Save the new key in your password manager: herald key show",
           "2. Add each phone again (herald device add NAME), then revoke its old entry (herald device revoke UUID).",
           "3. Open items switch to the new key the next time their agent posts them.",
+          "4. Apps with their own agent key need a new one: run `herald agent key NAME` again for each and update its secret.",
         ].join("\n")
       );
       return;
@@ -552,6 +553,14 @@ const COMMANDS = {
           throw new CliError(err.message, EXIT.usage);
         }
         const { kid } = deriveKeys(raw);
+        const known = (await api(flags, tok, "GET", "/v1/admin/agents")).agents.find((a) => a.name === name);
+        if (known?.open_items > 0 && !known.key_kid) {
+          // It has been posting with the account key: its own key makes other key ids.
+          process.stderr.write(
+            `herald: warning: ${name} has ${known.open_items} open item(s) posted with the account key. With its own key ` +
+              "it can't reach or read them, and re-posting them makes duplicates. Close them first, or use a new agent.\n"
+          );
+        }
         // The server learns the kid (public), so the badge counts this agent's items.
         await api(flags, tok, "PATCH", `/v1/admin/agents/${enc(name)}`, { key_kid: kid });
         if (flags.json) out(flags, { agent: name, key: encodeKey(raw), kid }, null);

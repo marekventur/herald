@@ -153,6 +153,12 @@ test("init makes the key (0600), registers its fingerprint, and refuses to run t
 
 test("agent key: refused without a terminal, derived from the account key, kid registered", async () => {
   await json(["agent", "add", "app1"]);
+  await json(["agent", "add", "app0"]);
+  assert.equal((await run(["post", "--as", "app0", "--key", "k", "--title", "posted with the account key"])).code, 0);
+  const warned = await run(["agent", "key", "app0", "--print-secret", "--json"]);
+  assert.equal(warned.code, 0);
+  assert.match(warned.stderr, /app0 has 1 open item/);
+  assert.doesNotMatch((await run(["agent", "key", "app1", "--print-secret", "--json"])).stderr, /warning/);
   const refused = await run(["agent", "key", "app1"]);
   assert.equal(refused.code, 2);
   assert.match(refused.stderr, /refusing to print/);
@@ -172,7 +178,7 @@ test("agents: hos (read_all) and health (sensitive: private by default)", async 
   for (const a of ["hos", "health"]) assert.equal((await json(["agent", "set", a, "--tier", "extended"])).tier, "extended");
   const agents = await json(["agent", "list"]);
   assert.deepEqual(
-    agents.filter((a: any) => a.name !== "app1").map((a: any) => [a.name, a.sensitive]),
+    agents.filter((a: any) => !["app0", "app1"].includes(a.name)).map((a: any) => [a.name, a.sensitive]),
     [["health", true], ["hos", false]]
   );
 });
