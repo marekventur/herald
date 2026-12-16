@@ -38,14 +38,20 @@ struct Shown {
     var revision: Int
     var options: [ItemOption]
     var kind: ItemKind = .question
+    /// The kid of the key that sealed the item: an answer is sealed with the same key, so its agent can read it.
+    var kid: String?
 
     static let key = "herald_shown"
 
     var userInfo: [String: Any] {
-        ["mac": mac, "revision": revision, "kind": kind.rawValue, "options": options.map { ["id": $0.id, "label": $0.label] }]
+        var u: [String: Any] = ["mac": mac, "revision": revision, "kind": kind.rawValue,
+                                "options": options.map { ["id": $0.id, "label": $0.label] }]
+        if let kid { u["kid"] = kid }
+        return u
     }
 
-    init(mac: String, revision: Int, options: [ItemOption], kind: ItemKind) {
+    init(mac: String, revision: Int, options: [ItemOption], kind: ItemKind, kid: String?) {
+        self.kid = kid
         self.kind = kind
         self.mac = mac
         self.revision = revision
@@ -55,6 +61,7 @@ struct Shown {
     init?(_ userInfo: [AnyHashable: Any]) {
         guard let s = userInfo[Shown.key] as? [String: Any], let mac = s["mac"] as? String else { return nil }
         kind = (s["kind"] as? String).flatMap(ItemKind.init(rawValue:)) ?? .question
+        kid = s["kid"] as? String
         self.mac = mac
         revision = (s["revision"] as? NSNumber)?.intValue ?? 1
         options = (s["options"] as? [[String: String]] ?? []).compactMap { o in
@@ -97,6 +104,7 @@ enum HeraldNotifications {
         var allowText = false
         var isPrivate = false
         var mac = ""
+        var kid: String?
 
         var image: ItemImage?
 
@@ -104,7 +112,9 @@ enum HeraldNotifications {
             (kind, title, excerpt, options, allowText, isPrivate, mac) =
                 (preview.kind, preview.title, preview.excerpt, preview.options ?? [], preview.allowText, preview.isPrivate, preview.mac)
             image = preview.image
+            kid = Envelope.kid(of: p)
         } else if let item = try? await client.item(info.itemId), let c = client.decrypt(item).content {
+            kid = item.envelope.flatMap(Envelope.kid(of:))
             // No preview (it didn't fit the push): fetch the item instead.
             (kind, title, excerpt, options, allowText, isPrivate, mac) =
                 (c.kind, c.title, c.body.map { String($0.prefix(180)) }, c.options ?? [], c.allowText, c.isPrivate, c.mac)
@@ -132,7 +142,7 @@ enum HeraldNotifications {
         await register(category)
         content.categoryIdentifier = category.identifier
         var userInfo = content.userInfo
-        userInfo[Shown.key] = Shown(mac: mac, revision: info.revision, options: options, kind: kind).userInfo
+        userInfo[Shown.key] = Shown(mac: mac, revision: info.revision, options: options, kind: kind, kid: kid).userInfo
         content.userInfo = userInfo
     }
 
@@ -151,6 +161,11 @@ enum HeraldNotifications {
         }
         await register(messageCategoryDefinition)
         content.categoryIdentifier = messageCategory
+        // For "Reply…": the key the item is sealed with, so the reply is sealed with it without another fetch.
+        var userInfo = content.userInfo
+        userInfo[Shown.key] = Shown(mac: c.mac, revision: item.revision, options: [], kind: c.kind,
+                                    kid: item.envelope.flatMap(Envelope.kid(of:))).userInfo
+        content.userInfo = userInfo
     }
 
     static var messageCategoryDefinition: UNNotificationCategory {
@@ -255,14 +270,16 @@ enum HeraldNotifications {
                 let optionId = String(action.dropFirst(4))
                 try await client.answer(itemId: info.itemId, agent: info.agent, keyId: info.keyId,
                                         shownRevision: shown.revision, shownMac: shown.mac, optionId: optionId,
-                                        optionLabel: shown.options.first { $0.id == optionId }?.label, answerId: answerId)
+                                        optionLabel: shown.options.first { $0.id == optionId }?.label, answerId: answerId,
+                                        itemKid: shown.kid)
             } else if action == "text", let shown, let text = (response as? UNTextInputNotificationResponse)?.userText,
                       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 try await client.answer(itemId: info.itemId, agent: info.agent, keyId: info.keyId,
-                                        shownRevision: shown.revision, shownMac: shown.mac, text: text, answerId: answerId)
+                                        shownRevision: shown.revision, shownMac: shown.mac, text: text, answerId: answerId,
+                                        itemKid: shown.kid)
             } else if action == "msg", let text = (response as? UNTextInputNotificationResponse)?.userText,
                       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                try await client.sendMessage(text, itemId: info.itemId, agent: info.agent, keyId: info.keyId)
+                try await client.sendMessage(text, itemId: info.itemId, agent: info.agent, keyId: info.keyId, itemKid: shown?.kid)
             } else if action == "done" {
                 try await client.act(.done, itemId: info.itemId)
             } else if action == "dismiss" {

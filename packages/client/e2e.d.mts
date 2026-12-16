@@ -58,6 +58,7 @@ export function newAccountKey(): Buffer;
 export function encodeKey(key: Buffer): string;
 export function decodeKey(text: string): Buffer;
 export function deriveKeys(key: Buffer): Keys;
+export function agentKey(accountKey: Buffer, agent: string): Buffer;
 export const aad: {
   item(agent: string, keyId: string): string;
   preview(agent: string, keyId: string): string;

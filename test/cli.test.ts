@@ -151,13 +151,36 @@ test("init makes the key (0600), registers its fingerprint, and refuses to run t
   assert.equal((await json(["key", "show", "--print-secret"])).fingerprint, r.fingerprint);
 });
 
+test("agent key: refused without a terminal, derived from the account key, kid registered", async () => {
+  await json(["agent", "add", "app1"]);
+  await json(["agent", "add", "app0"]);
+  assert.equal((await run(["post", "--as", "app0", "--key", "k", "--title", "posted with the account key"])).code, 0);
+  const warned = await run(["agent", "key", "app0", "--print-secret", "--json"]);
+  assert.equal(warned.code, 0);
+  assert.match(warned.stderr, /app0 has 1 open item/);
+  assert.doesNotMatch((await run(["agent", "key", "app1", "--print-secret", "--json"])).stderr, /warning/);
+  const refused = await run(["agent", "key", "app1"]);
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, /refusing to print/);
+  const r = await json(["agent", "key", "app1", "--print-secret"]);
+  const account = e2e.decodeKey((await json(["key", "show", "--print-secret"])).key);
+  assert.equal(r.key, e2e.encodeKey(e2e.agentKey(account, "app1")));
+  assert.equal(r.kid, e2e.deriveKeys(e2e.agentKey(account, "app1")).kid);
+  const bare = await run(["agent", "key", "app1", "--print-secret"]);
+  assert.equal(bare.stdout.trim(), r.key, "into a pipe: the key alone");
+  assert.equal((await json(["agent", "list"])).find((a: any) => a.name === "app1").key_kid, r.kid);
+});
+
 test("agents: hos (read_all) and health (sensitive: private by default)", async () => {
   await json(["agent", "add", "hos", "--read-all"]);
   await json(["agent", "add", "health", "--sensitive"]);
   // New agents start on the standard tier; these tests post more than it allows.
   for (const a of ["hos", "health"]) assert.equal((await json(["agent", "set", a, "--tier", "extended"])).tier, "extended");
   const agents = await json(["agent", "list"]);
-  assert.deepEqual(agents.map((a: any) => [a.name, a.sensitive]), [["health", true], ["hos", false]]);
+  assert.deepEqual(
+    agents.filter((a: any) => !["app0", "app1"].includes(a.name)).map((a: any) => [a.name, a.sensitive]),
+    [["health", true], ["hos", false]]
+  );
 });
 
 test("device add: the setup link carries URL, id, secret and key; the phone activates itself", async () => {

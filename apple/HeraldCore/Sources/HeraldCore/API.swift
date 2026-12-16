@@ -308,17 +308,38 @@ public struct HeraldClient: Sendable {
         return r.item
     }
 
+    /// The key that opens `envelope`: the account key, or the agent's own key if the envelope names that one.
+    /// Any other kid gets the account key, whose `open` then reports the mismatch (an old key).
+    public func openingKey(_ envelope: String, agent: String) -> AccountKey {
+        guard let kid = Envelope.kid(of: envelope), kid != key.kid else { return key }
+        let own = key.agentKey(agent)
+        return own.kid == kid ? own : key
+    }
+
+    /// The key to seal an answer or message with: the one that sealed the item (`itemKid`), so its agent can read it
+    /// whichever key the agent holds. An agent without its own key gets the account key, as before agent keys.
+    /// Without `itemKid`, the item is fetched to find out.
+    func sealingKey(itemId: Int, agent: String, itemKid: String?) async throws -> AccountKey {
+        var kid = itemKid
+        if kid == nil { kid = try await item(itemId).envelope.flatMap(Envelope.kid(of:)) }
+        guard let kid, kid != key.kid else { return key }
+        let own = key.agentKey(agent)
+        return own.kid == kid ? own : key
+    }
+
     public func decrypt(_ item: ServerItem) -> DecryptedItem {
         var out = DecryptedItem(server: item)
         do {
             if let env = item.envelope {
-                out.content = try key.open(ItemContent.self, from: env, role: .item, agent: item.agent, keyId: item.keyId)
+                out.content = try openingKey(env, agent: item.agent)
+                    .open(ItemContent.self, from: env, role: .item, agent: item.agent, keyId: item.keyId)
             }
             if let env = item.answer?.envelope {
-                out.answer = try key.open(AnswerContent.self, from: env, role: .answer, agent: item.agent, keyId: item.keyId)
+                out.answer = try openingKey(env, agent: item.agent)
+                    .open(AnswerContent.self, from: env, role: .answer, agent: item.agent, keyId: item.keyId)
             }
             out.messages = (item.messages ?? []).map { m in
-                let text = try? key.openMessage(m.envelope, sender: m.sender, messageId: m.messageId, agent: item.agent, keyId: item.keyId).text
+                let text = try? openingKey(m.envelope, agent: item.agent).openMessage(m.envelope, sender: m.sender, messageId: m.messageId, agent: item.agent, keyId: item.keyId).text
                 return DecryptedMessage(server: m, text: text)
             }
         } catch let e as HeraldCryptoError {
@@ -331,14 +352,14 @@ public struct HeraldClient: Sendable {
 
     /// Open a push's preview (the notification extension's job).
     public func openPreview(_ preview: String, agent: String, keyId: String) throws -> ItemPreview {
-        try key.open(ItemPreview.self, from: preview, role: .preview, agent: agent, keyId: keyId)
+        try openingKey(preview, agent: agent).open(ItemPreview.self, from: preview, role: .preview, agent: agent, keyId: keyId)
     }
 
     /// Fetch, decrypt and verify one of an item's images. Returns the PNG or JPEG bytes.
     public func image(_ image: ItemImage, itemId: Int, agent: String, keyId: String) async throws -> Data {
         struct R: Decodable { let envelope: String }
         let r: R = try await call("GET", "/v1/inbox/\(itemId)/images/\(image.id)")
-        return try key.openImage(r.envelope, image: image, agent: agent, keyId: keyId)
+        return try openingKey(r.envelope, agent: agent).openImage(r.envelope, image: image, agent: agent, keyId: keyId)
     }
 
     // Acting
@@ -350,10 +371,11 @@ public struct HeraldClient: Sendable {
     public func answer(itemId: Int, agent: String, keyId: String, shownRevision: Int, shownMac: String,
                        optionId: String? = nil, optionLabel: String? = nil, text: String? = nil,
                        answerId: String = UUID().uuidString, at: Date = Date(),
-                       shownUpdatedAt: String? = nil) async throws -> ServerItem {
+                       shownUpdatedAt: String? = nil, itemKid: String? = nil) async throws -> ServerItem {
         let content = AnswerContent(optionId: optionId, optionLabel: optionLabel, text: text, shownMac: shownMac,
                                     deviceId: deviceId.uuidString.lowercased(), at: at)
-        let envelope = try key.seal(content, role: .answer, agent: agent, keyId: keyId)
+        let envelope = try await sealingKey(itemId: itemId, agent: agent, itemKid: itemKid)
+            .seal(content, role: .answer, agent: agent, keyId: keyId)
         struct Body: Encodable { let envelope: String; let answer_id: String; let shown_revision: Int; let updated_at: String? }
         struct R: Decodable { let item: ServerItem }
         let r: R = try await call("POST", "/v1/inbox/\(itemId)/answer",
@@ -367,8 +389,9 @@ public struct HeraldClient: Sendable {
     /// (with `answer` too).
     @discardableResult
     public func sendMessage(_ text: String, itemId: Int, agent: String, keyId: String,
-                            messageId: String = UUID().uuidString, shownUpdatedAt: String? = nil) async throws -> ServerItem {
-        let envelope = try key.sealMessage(text, sender: .human, messageId: messageId, agent: agent, keyId: keyId)
+                            messageId: String = UUID().uuidString, shownUpdatedAt: String? = nil,
+                            itemKid: String? = nil) async throws -> ServerItem {
+        let envelope = try await sealingKey(itemId: itemId, agent: agent, itemKid: itemKid).sealMessage(text, sender: .human, messageId: messageId, agent: agent, keyId: keyId)
         struct Body: Encodable { let envelope: String; let message_id: String; let updated_at: String? }
         struct R: Decodable { let item: ServerItem }
         let r: R = try await call("POST", "/v1/inbox/\(itemId)/messages",

@@ -63,6 +63,17 @@ export function deriveKeys(key) {
   };
 }
 
+/**
+ * An agent's own key, derived from the account key: give an app this instead of the account key, and it can read
+ * and write only its own agent's items. Phones and the CLI derive it themselves from the account key, and tell it
+ * apart by its kid. Rotating the account key changes every agent key.
+ */
+export function agentKey(accountKey, agent) {
+  if (!Buffer.isBuffer(accountKey) || accountKey.length !== 32) throw new E2EError("invalid", "the account key must be 32 bytes");
+  if (typeof agent !== "string" || !/^[a-z0-9][a-z0-9-]{0,47}$/.test(agent)) throw new E2EError("invalid", "not an agent name");
+  return Buffer.from(crypto.hkdfSync("sha256", accountKey, Buffer.alloc(0), Buffer.from(`herald/v1/agent|${agent}`), 32));
+}
+
 // ---------------------------------------------------------------- envelopes
 
 export const aad = {

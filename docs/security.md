@@ -40,6 +40,11 @@ Metadata, by design, because it schedules and routes:
   app reproduce it byte for byte.
 - Each device has its own id and secret (the server stores only a hash), so it can be revoked on its own, and every
   answer says which device gave it.
+- **Agent keys** keep apps from holding the account key. `herald agent key NAME` derives a key for one agent from the
+  account key ([api.md](api.md#encryption)). An app given that key reads and writes only that agent's items. If the
+  app leaks it, the account key and every other agent's content stay safe. The phone and the CLI derive the same key
+  themselves. To cut off a leaked agent key, revoke the agent and use a new name; rotating the account key replaces
+  every agent key.
 - `herald key rotate` makes a new key, keeps the old one for reading, and moves open items to the new key as their
   agents post them again.
 

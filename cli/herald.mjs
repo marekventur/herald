@@ -15,7 +15,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { E2EError, decodeKey, deriveKeys, encodeKey, newAccountKey } from "../packages/client/e2e.mjs";
+import { E2EError, agentKey, decodeKey, deriveKeys, encodeKey, newAccountKey } from "../packages/client/e2e.mjs";
 import { Herald, HeraldError, request } from "../packages/client/index.mjs";
 
 // 8: refused by a quota or because the server is short of storage. Not worth retrying as is.
@@ -170,12 +170,12 @@ function loadKey(file) {
   }
 }
 
-/** The current key first, then the previous one (after a rotation), for decrypting. */
+/** The current key first, then the previous one (after a rotation), for decrypting. Raw: agent keys derive from them. */
 function keyring() {
   const current = loadKey(KEY_FILE);
   if (!current) throw new CliError(`no account key at ${KEY_FILE}: run \`herald init\` (or \`herald init --import KEY\`)`, EXIT.key);
   const prev = loadKey(PREV_KEY_FILE);
-  return [deriveKeys(current), ...(prev ? [deriveKeys(prev)] : [])];
+  return [current, ...(prev ? [prev] : [])];
 }
 
 // ---------------------------------------------------------------- http
@@ -473,6 +473,7 @@ const COMMANDS = {
           "1. Save the new key in your password manager: herald key show",
           "2. Add each phone again (herald device add NAME), then revoke its old entry (herald device revoke UUID).",
           "3. Open items switch to the new key the next time their agent posts them.",
+          "4. Apps with their own agent key need a new one: run `herald agent key NAME` again for each and update its secret.",
         ].join("\n")
       );
       return;
@@ -538,6 +539,41 @@ const COMMANDS = {
         out(flags, r.agent, (a) => `${a.name}: tier ${a.tier}, priority cap ${a.priority_cap}`);
         return;
       }
+      case "key": {
+        // The agent's own key, for an app that should read and write only its own items (security.md, Agent keys).
+        // A secret, like the account key: a terminal only, or --print-secret into a pipe that stores it.
+        if (!name) throw new CliError("usage: herald agent key NAME [--print-secret]", EXIT.usage);
+        if (!secretOutputAllowed(flags)) throw refuseSecret("an agent key");
+        const account = loadKey(KEY_FILE);
+        if (!account) throw new CliError(`no account key at ${KEY_FILE}`, EXIT.key);
+        let raw;
+        try {
+          raw = agentKey(account, name);
+        } catch (err) {
+          throw new CliError(err.message, EXIT.usage);
+        }
+        const { kid } = deriveKeys(raw);
+        const known = (await api(flags, tok, "GET", "/v1/admin/agents")).agents.find((a) => a.name === name);
+        if (known?.open_items > 0 && !known.key_kid) {
+          // It has been posting with the account key: its own key makes other key ids.
+          process.stderr.write(
+            `herald: warning: ${name} has ${known.open_items} open item(s) posted with the account key. With its own key ` +
+              "it can't reach or read them, and re-posting them makes duplicates. Close them first, or use a new agent.\n"
+          );
+        }
+        // The server learns the kid (public), so the badge counts this agent's items.
+        await api(flags, tok, "PATCH", `/v1/admin/agents/${enc(name)}`, { key_kid: kid });
+        if (flags.json) out(flags, { agent: name, key: encodeKey(raw), kid }, null);
+        else if (!process.stdout.isTTY) process.stdout.write(encodeKey(raw) + "\n"); // --print-secret into a pipe: the key alone
+        else {
+          process.stdout.write(
+            `Agent key for ${name} (kid ${kid}):\n${encodeKey(raw)}\n\n` +
+              "Give it to the app as its Herald key, in place of the account key. It reads and writes only " +
+              `${name}'s items.\nRotating the account key changes it: run this again then.\n`
+          );
+        }
+        return;
+      }
       case "revoke": {
         if (!name) throw new CliError("usage: herald agent revoke NAME", EXIT.usage);
         await api(flags, tok, "POST", `/v1/admin/agents/${enc(name)}/revoke`);
@@ -545,7 +581,7 @@ const COMMANDS = {
         return;
       }
       default:
-        throw new CliError("usage: herald agent add|token|list|revoke ...", EXIT.usage);
+        throw new CliError("usage: herald agent add|token|key|set|list|revoke ...", EXIT.usage);
     }
   },
 
@@ -685,6 +721,7 @@ Admin commands (token: HERALD_ADMIN_TOKEN or ~/.config/herald/admin.token):
   herald device list | herald device revoke UUID cut a lost phone off at once
   herald agent add NAME [--sensitive] [--read-all] [--print]
   herald agent token NAME [--read-all] [--print] another token for an existing agent
+  herald agent key NAME                          the agent's own key, for an app (instead of the account key)
   herald agent list | herald agent revoke NAME
 
 The account key lives in ~/.config/herald/key and never leaves this machine except in a setup QR code.

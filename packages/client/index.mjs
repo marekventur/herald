@@ -14,6 +14,7 @@ import crypto from "node:crypto";
 import {
   E2EError,
   aad,
+  agentKey,
   decodeKey,
   deriveKeys,
   encryptItem,
@@ -60,10 +61,16 @@ function asUsage(fn) {
   }
 }
 
+/**
+ * `{keys, raw}`: raw is null when the caller passed keys already derived. Such a client reads its own items and their
+ * answers (the phone seals an answer with the key that sealed the item), but can't derive agent keys, so it can't read
+ * another agent's items sealed with that agent's own key. Pass the raw key for that.
+ */
 function toKeys(key, what) {
-  if (key && typeof key === "object" && !(key instanceof Uint8Array) && key.enc && key.mac) return key; // already derived
+  if (key && typeof key === "object" && !(key instanceof Uint8Array) && key.enc && key.mac) return { keys: key, raw: null };
   try {
-    return deriveKeys(key instanceof Uint8Array ? Buffer.from(key) : decodeKey(key));
+    const raw = key instanceof Uint8Array ? Buffer.from(key) : decodeKey(key);
+    return { keys: deriveKeys(raw), raw };
   } catch (err) {
     throw new HeraldError(`${what}: ${err.message}`, "key");
   }
@@ -222,6 +229,8 @@ export class Herald {
   #token;
   #fetch;
   #keys;
+  #raws;
+  #agentKeys = new Map();
   #identity;
   #onRateLimit;
   #private;
@@ -247,7 +256,9 @@ export class Herald {
     this.#fetch = f;
     this.#onRateLimit = onRateLimit;
     this.#private = !!priv;
-    this.#keys = key ? [toKeys(key, "the account key"), ...(previousKey ? [toKeys(previousKey, "the previous key")] : [])] : null;
+    const given = key ? [toKeys(key, "the account key"), ...(previousKey ? [toKeys(previousKey, "the previous key")] : [])] : [];
+    this.#keys = given.length ? given.map((g) => g.keys) : null;
+    this.#raws = given.map((g) => g.raw).filter(Boolean);
     this.#identity = identity ? Promise.resolve(identity) : null;
   }
 
@@ -255,6 +266,26 @@ export class Herald {
   get #ring() {
     if (!this.#keys) throw new HeraldError("no account key", "key");
     return this.#keys;
+  }
+
+  /**
+   * The keys that can open an agent's items: the ones given, plus that agent's own keys derived from them (an app
+   * that has one posts with it). Given an agent's own key rather than the account key, the extra ones match nothing.
+   */
+  #keysFor(agent) {
+    let ks = this.#agentKeys.get(agent);
+    if (!ks) {
+      ks = [...this.#ring];
+      for (const raw of this.#raws) {
+        try {
+          ks.push(deriveKeys(agentKey(raw, agent)));
+        } catch {
+          // not an agent name this client can derive for
+        }
+      }
+      this.#agentKeys.set(agent, ks);
+    }
+    return ks;
   }
 
   /** A request with this agent's token. */
@@ -362,13 +393,30 @@ export class Herald {
     if (state) q.set("state", state);
     if (agent) q.set("agent", agent);
     const r = await this.request("GET", `/v1/items?${q}`);
-    return r.items.map((i) => decryptItem(this.#ring, i));
+    return r.items.map((i) => decryptItem(this.#keysFor(i.agent), i));
   }
 
   /** One item, decrypted, with its answer checked. `agent`: another agent's (needs read_all). */
   async get(key, { agent } = {}) {
-    const r = await this.request("GET", `/v1/items/${await this.#kid(key, agent)}${agent ? `?agent=${enc(agent)}` : ""}`);
-    return decryptItem(this.#ring, r.item, key);
+    const q = agent ? `?agent=${enc(agent)}` : "";
+    let r;
+    try {
+      r = await this.request("GET", `/v1/items/${await this.#kid(key, agent)}${q}`);
+    } catch (err) {
+      if (!(err instanceof HeraldError && err.code === "not_found") || !agent) throw err;
+      // Another agent may post with its own key (from the current account key or the previous one), which makes
+      // other key ids: try those. One request each, only after a miss.
+      for (const k of this.#keysFor(agent).slice(this.#ring.length)) {
+        try {
+          r = await this.request("GET", `/v1/items/${asUsage(() => keyId(k, agent, key))}${q}`);
+          break;
+        } catch (e) {
+          if (!(e instanceof HeraldError && e.code === "not_found")) throw e;
+        }
+      }
+      if (!r) throw err;
+    }
+    return decryptItem(this.#keysFor(r.item.agent), r.item, key);
   }
 
   /** Unacked events (after `since`), decrypted. Never acks. `agents`: those agents' events (read_all). */
@@ -434,7 +482,7 @@ export class Herald {
     try {
       const r = await this.request("GET", `/v1/items/${kid}${query}`);
       if (!r.item.envelope) return { key: null, sealed: null };
-      const c = openAny(this.#ring, aad.item(agent, kid), r.item.envelope);
+      const c = openAny(this.#keysFor(agent), aad.item(agent, kid), r.item.envelope);
       return { key: c.key ?? null, sealed: c.mac ?? null };
     } catch (err) {
       if (err instanceof E2EError || (err instanceof HeraldError && err.code === "not_found")) return { key: null, sealed: null };
@@ -464,13 +512,13 @@ export class Herald {
       }
       const { key, sealed } = items.get(id);
       const ev = { id: e.id, ...(e.agent ? { agent: e.agent } : {}), key, key_id: e.key_id, type: e.type, at: e.at, device: e.device };
-      if (e.type === "answered") Object.assign(ev, decryptAnswer(this.#ring, agent, e.key_id, e.answer, sealed));
+      if (e.type === "answered") Object.assign(ev, decryptAnswer(this.#keysFor(agent), agent, e.key_id, e.answer, sealed));
       if (e.type === "snoozed") ev.until = e.until;
       if (e.type === "message") {
         if (!e.message?.envelope) ev.content_deleted = true;
         else {
           try {
-            ev.text = openAny(this.#ring, aad.message(agent, e.key_id, "human", e.message.message_id), e.message.envelope).text;
+            ev.text = openAny(this.#keysFor(agent), aad.message(agent, e.key_id, "human", e.message.message_id), e.message.envelope).text;
           } catch (err) {
             ev.error = err.code ?? "undecryptable";
           }

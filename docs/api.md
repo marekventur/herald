@@ -63,6 +63,17 @@ One 32-byte **account key**, made by `herald init`. Three keys are derived from 
 | `herald/v1/mac` | 32 | HMAC-SHA256 for `key_id` and `content_mac` |
 | `herald/v1/fingerprint` | 8 | shown as `XXXX-XXXX-XXXX-XXXX` (uppercase hex); its first 4 bytes, lowercase hex, are the `kid` |
 
+**Agent keys.** An agent can have its own key, derived from the account key:
+`HKDF-SHA256(account key, salt empty, info "herald/v1/agent|<agent name>", 32 bytes)`. From it, the same three keys
+are derived as above, so it has its own `kid`. An app given only its agent key can read and write only that agent's
+items. The agent seals and computes `key_id`s with whichever key it holds. The phone and the account-key holder derive
+the agent key themselves and open an envelope with whichever key its `kid` names. **The phone seals each answer and
+human message with the key that sealed its item**, so the agent can read it whichever key it holds; agents without
+their own key get the account key, as before. The server
+learns an agent key's `kid` (`PATCH /v1/admin/agents/:name {key_kid}`, which `herald agent key` does), only so that
+the badge counts that agent's items. Rotating the account key changes every agent key, and setting a new
+fingerprint clears every `key_kid`.
+
 **Envelope:** `hv1.<kid>.<base64url(nonce[12] | ciphertext | tag[16])>`. The plaintext is UTF-8 JSON. The layout is
 CryptoKit's `AES.GCM.SealedBox.combined`. Every envelope is bound to where it belongs by its additional data:
 
@@ -260,8 +271,8 @@ asking different things under one key can each take the other's answer for their
 |---|---|
 | `GET /v1/admin/account` | `{name, key_fingerprint, url}` |
 | `PUT /v1/admin/account` | `{key_fingerprint}`: set by `herald init` and `key rotate`. Only the fingerprint, never the key. |
-| `GET /v1/admin/agents` | list agents: `{name, max_priority, tier, priority_cap, revoked}` |
-| `PATCH /v1/admin/agents/:name` | `{tier?: "standard" \| "extended", priority_cap?: priority}` → `{agent}` |
+| `GET /v1/admin/agents` | list agents: `{name, max_priority, tier, priority_cap, key_kid, open_items, revoked}` |
+| `PATCH /v1/admin/agents/:name` | `{tier?: "standard" \| "extended", priority_cap?: priority, key_kid?: 8 hex \| null}` → `{agent}`. `key_kid`: the kid of the agent's own key, if it has one ([Encryption](#encryption)); the badge counts its items. |
 | `POST /v1/admin/agents` | `{name, read_all?, label?}` → `201 {agent, token}`; the token is shown once. Names: `[a-z0-9-]`, ≤ 48. |
 | `POST /v1/admin/agents/:name/tokens` | `{read_all?, label?}` → another token for an existing agent |
 | `POST /v1/admin/agents/:name/revoke` | revoke the agent and all its tokens |
