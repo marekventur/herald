@@ -40,7 +40,7 @@ the constructor, and every failure is a `HeraldError` with a `code`.
 | `auth` | the token was refused |
 | `not_found`, `conflict` | 404, 409 |
 | `refused` | over a quota, or the server is short of storage. Don't retry as is |
-| `network` | unreachable, timed out, or a 5xx. Safe to retry: every write is idempotent by key |
+| `network` | unreachable, timed out, or a 5xx. Safe to retry: `post`, `resolve`, `delete` and `ack` are idempotent; `reply` only with the same `messageId` |
 | `key` | the account key is missing or malformed, or doesn't open the content |
 
 ## Answers
@@ -54,7 +54,7 @@ asking different things under one key can each take the other's answer for their
 ## API
 
 - `new Herald({ url, token, key?, previousKey?, identity?, private?, onRateLimit?, fetch? })`. `key` is the base64url
-  text or the 32 bytes; only `ack` and `identity` work without it. `previousKey` reads what was sealed before a key
+  text or the 32 bytes (a `Buffer` or `Uint8Array`); only `ack` and `identity` work without it. `previousKey` reads what was sealed before a key
   rotation. `identity: { agent, read_all }` saves one request if you already know it.
   - **`private: true` for an agent added with `herald agent add --sensitive`.** Its items then keep their title and
     preview off the lock screen unless an item sets `private: false`. The CLI applies this from its config; the
@@ -69,7 +69,9 @@ asking different things under one key can each take the other's answer for their
 - `events({ since?, agents? })` is the same without blocking.
 - `ack(id)` acks every event up to `id`.
 - `get(key, { agent? })`, `list({ state?, agent? })` read items, decrypted, with their answers checked.
-- `reply(key, text, { close? })` adds a message under the item. Pass `close: "done"` to close it as well.
+- `reply(key, text, { close?, messageId? })` adds a message under the item. Pass `close: "done"` to close it as well.
+  To retry safely, pass your own `messageId` (8-64 of `A-Z a-z 0-9 _ -`) and reuse it: the server keeps one message per
+  id. Without it, a retry can post the message twice.
 - `resolve(key, state?)` closes the item; `delete(key)` wipes its content on the server.
 - `request(method, path, body?)` sends a raw API call with this token.
 

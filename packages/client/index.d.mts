@@ -118,8 +118,8 @@ export class Herald {
   constructor(opts: {
     url: string;
     token: string;
-    key?: string | Buffer | Keys;
-    previousKey?: string | Buffer | Keys;
+    key?: string | Uint8Array | Keys;
+    previousKey?: string | Uint8Array | Keys;
     identity?: Identity;
     /** Post private items unless an item says otherwise. Set it for an agent added with `--sensitive`. */
     private?: boolean;
@@ -131,7 +131,8 @@ export class Herald {
   identity(): Promise<Identity>;
   post(input: PostInput, opts?: { reopen?: boolean; realert?: boolean }): Promise<{ result: "created" | "updated" | "unchanged" | "reopened" | "closed"; item: any }>;
   resolve(key: string, state?: "done" | "dismissed"): Promise<any>;
-  reply(key: string, text: string, opts?: { close?: "done" | "dismissed" }): Promise<{ item: any }>;
+  /** Pass the same `messageId` when retrying, or a retry can post the message twice. */
+  reply(key: string, text: string, opts?: { close?: "done" | "dismissed"; messageId?: string }): Promise<{ item: any }>;
   delete(key: string): Promise<any>;
   list(opts?: { state?: string; agent?: string }): Promise<Item[]>;
   get(key: string, opts?: { agent?: string }): Promise<Item>;

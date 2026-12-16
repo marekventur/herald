@@ -57,6 +57,22 @@ describe("client library", () => {
     assert.equal(item.answer?.stale, false);
   });
 
+  test("a reply retried with the same messageId is posted once; a Uint8Array key works", async () => {
+    const { agent } = await h.setup({ agent: "qyg" });
+    const herald = new Herald({ url: h.base, token: agent.token, key: h.keys });
+    await herald.post({ key: "q", title: "Go?" });
+    await herald.reply("q", "On it", { messageId: "retry-0001" });
+    const again = await herald.reply("q", "On it", { messageId: "retry-0001", close: "done" });
+    assert.equal(again.item.state, "done");
+    assert.equal((await herald.get("q")).messages?.length, 1);
+    await rejects(herald.reply("q", "x", { messageId: "no" }), "usage");
+
+    const raw = new Uint8Array(32).fill(9);
+    const k = new Herald({ url: h.base, token: agent.token, key: raw });
+    await k.post({ key: "u", title: "Bytes" });
+    assert.equal((await k.get("u")).title, "Bytes");
+  });
+
   test("the key can be given as text or bytes; a reopen makes the old answer stale", async () => {
     const { agent, device } = await h.setup({ agent: "qyg" });
     const raw = Buffer.alloc(32, 7);

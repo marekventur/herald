@@ -32,7 +32,8 @@ export { E2EError };
  * - `auth`: the token was refused (401, 403);
  * - `not_found`, `conflict`: 404, 409;
  * - `refused`: over a quota, or the server is short of storage. Don't retry as is;
- * - `network`: unreachable, timed out, or a 5xx or 429. Safe to retry: every write is idempotent by key;
+ * - `network`: unreachable, timed out, or a 5xx or 429. Safe to retry: post, resolve, delete and ack are idempotent,
+ *   and reply is when it is retried with the same `messageId` (without one, a retry can post the message twice);
  * - `key`: the account key is missing, malformed, or doesn't open the content;
  * - `other`: anything else.
  */
@@ -60,9 +61,9 @@ function asUsage(fn) {
 }
 
 function toKeys(key, what) {
-  if (key && typeof key === "object" && !Buffer.isBuffer(key) && key.enc && key.mac) return key; // already derived
+  if (key && typeof key === "object" && !(key instanceof Uint8Array) && key.enc && key.mac) return key; // already derived
   try {
-    return deriveKeys(Buffer.isBuffer(key) ? key : decodeKey(key));
+    return deriveKeys(key instanceof Uint8Array ? Buffer.from(key) : decodeKey(key));
   } catch (err) {
     throw new HeraldError(`${what}: ${err.message}`, "key");
   }
@@ -328,12 +329,18 @@ export class Herald {
   /**
    * A message under one of this agent's items. `close: "done" | "dismissed"` also closes the item, with the message
    * as the closing note ("Merged, deployed"). Returns the server's `{item}`.
+   *
+   * `messageId` (8-64 of A-Z a-z 0-9 _ -) makes a retry safe: the server keeps one message per id, so the same call
+   * after a `network` error posts it once. Without one, each call is a new message. The message and the close are two
+   * requests; a retry with the same id finishes whichever is missing.
    */
-  async reply(key, text, { close } = {}) {
+  async reply(key, text, { close, messageId = crypto.randomBytes(12).toString("base64url") } = {}) {
     if (close !== undefined && close !== "done" && close !== "dismissed") throw new HeraldError("close must be done or dismissed", "usage");
+    if (typeof messageId !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(messageId)) {
+      throw new HeraldError("messageId must be 8-64 characters of A-Z a-z 0-9 _ -", "usage");
+    }
     const kid = await this.#kid(key);
     const { agent } = await this.identity();
-    const messageId = crypto.randomBytes(12).toString("base64url");
     const envelope = asUsage(() => encryptMessage(this.#ring[0], agent, kid, "agent", messageId, text));
     let r = await this.request("POST", `/v1/items/${kid}/messages`, { message_id: messageId, envelope });
     if (close) r = await this.request("POST", `/v1/items/${kid}/resolve`, { state: close });
