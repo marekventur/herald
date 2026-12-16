@@ -117,6 +117,17 @@ describe("agent keys", () => {
     assert.equal((await app.events())[0].option_id, "yes");
   });
 
+  test("posting with another key than the agent's registered one is accepted with a warning", async () => {
+    const { agent } = await h.setup({ agent: "qyg" });
+    const kid = e2e.deriveKeys(e2e.agentKey(accountRaw, "qyg")).kid;
+    await h.req("PATCH", "/v1/admin/agents/qyg", h.admin, { key_kid: kid });
+    const right = await new Herald({ url: h.base, token: agent.token, key: e2e.agentKey(accountRaw, "qyg") }).post({ key: "a", title: "A" });
+    assert.equal(right.warning, undefined);
+    const wrong = await new Herald({ url: h.base, token: agent.token, key: accountRaw }).post({ key: "b", title: "B" });
+    assert.equal(wrong.result, "created");
+    assert.match(wrong.warning ?? "", /has its own key/);
+  });
+
   test("an app's key opens nothing of another agent's", async () => {
     const { agent: qyg } = await h.setup({ agent: "qyg" });
     const other = await h.addAgent("server-admin");

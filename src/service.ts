@@ -826,7 +826,14 @@ export class Herald {
     })();
 
     this.kick();
-    return { status: out.status, result: out.result, item: this.itemJson(out.row, agent.name) };
+    // An agent registered with its own key (agents.key_kid) that posts with another: likely the account key used
+    // by mistake, which makes other key ids than the app's. Said, not refused.
+    const kid = typeof input.envelope === "string" ? input.envelope.slice(4, 12) : null;
+    const warning =
+      agent.key_kid && kid && kid !== agent.key_kid
+        ? `${agent.name} has its own key (kid ${agent.key_kid}) but this was sealed with kid ${kid}: its items will have other key ids`
+        : undefined;
+    return { status: out.status, result: out.result, item: this.itemJson(out.row, agent.name), ...(warning ? { warning } : {}) };
   }
 
   /** Each post carries the item's whole image set; images it no longer lists are dropped. */
