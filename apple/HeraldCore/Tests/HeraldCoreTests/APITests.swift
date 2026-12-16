@@ -59,7 +59,7 @@ struct APIClientTests {
         let c = try client(t)
         let item = v.envelope("item")
         try await c.answer(itemId: 12, agent: item.agent, keyId: item.key_id, shownRevision: 1, shownMac: v.content_mac,
-                           optionId: "yes", optionLabel: "Deploy", answerId: "answer-123")
+                           optionId: "yes", optionLabel: "Deploy", answerId: "answer-123", itemKid: v.kid)
         let r = t.requests[0]
         #expect(r.httpMethod == "POST")
         #expect(r.url?.path == "/v1/inbox/12/answer")
@@ -68,8 +68,8 @@ struct APIClientTests {
         #expect(body["shown_revision"] as? Int == 1)
         let envelope = try #require(body["envelope"] as? String)
         #expect(!envelope.contains("Deploy"))
-        #expect(Envelope.kid(of: envelope) == c.key.agentKey(item.agent).kid, "sealed with the agent's own key")
-        let opened = try c.key.agentKey(item.agent).open(AnswerContent.self, from: envelope, role: .answer, agent: item.agent, keyId: item.key_id)
+        #expect(Envelope.kid(of: envelope) == c.key.kid, "the item was sealed with the account key: so is the answer")
+        let opened = try c.key.open(AnswerContent.self, from: envelope, role: .answer, agent: item.agent, keyId: item.key_id)
         #expect(opened.optionId == "yes")
         #expect(opened.shownMac == v.content_mac)
         #expect(opened.deviceId == "6f1c2a7e-0b8d-4c55-9a2e-3d1f00c0ffee", "lowercase, as the server stores it")
@@ -94,6 +94,30 @@ struct APIClientTests {
         let other = try AccountKey(rawValue: Data(repeating: 7, count: 32))
         let foreign = try other.seal(Data(a.plaintext.utf8), additionalData: a.additional_data)
         #expect(c.decrypt(try item(foreign)).isOldKey)
+    }
+
+    @Test func anAgentWithItsOwnKeyGetsAnswersAndMessagesSealedWithIt() async throws {
+        let a = v.agent_key
+        let agentItem = """
+        {"id":13,"agent":"\(a.agent)","key_id":"\(a.key_id)","envelope":"\(a.envelope)","preview":null,
+         "content_mac":"x","priority":"normal","notify_at":null,"expires_at":null,"state":"open",
+         "snooze_until":null,"revision":1,"created_at":"2026-12-08T08:00:00.000Z","updated_at":"2026-12-08T08:00:00.000Z",
+         "last_posted_at":"2026-12-08T08:00:00.000Z","closed_at":null,"closed_by":null,"content_deleted":false,"answer":null}
+        """
+        // Kid known (the inbox, a notification): one request.
+        let t = FakeTransport([(200, #"{"item":\#(agentItem)}"#)])
+        let c = try client(t)
+        try await c.answer(itemId: 13, agent: a.agent, keyId: a.key_id, shownRevision: 1, shownMac: "m", optionId: "yes",
+                           itemKid: a.kid)
+        #expect(t.requests.count == 1)
+        let answer = try #require(bodyJSON(t.requests[0])["envelope"] as? String)
+        #expect(Envelope.kid(of: answer) == a.kid)
+        // Kid unknown: the client fetches the item first.
+        let t2 = FakeTransport([(200, #"{"item":\#(agentItem)}"#), (200, #"{"item":\#(agentItem)}"#)])
+        try await client(t2).sendMessage("Looks good", itemId: 13, agent: a.agent, keyId: a.key_id)
+        #expect(t2.requests.map(\.httpMethod) == ["GET", "POST"])
+        let message = try #require(bodyJSON(t2.requests[1])["envelope"] as? String)
+        #expect(Envelope.kid(of: message) == a.kid)
     }
 
     @Test func errorsComeBackTyped() async throws {

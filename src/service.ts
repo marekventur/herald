@@ -278,7 +278,13 @@ export class Herald {
     if (typeof fp !== "string" || !FINGERPRINT_RE.test(fp)) {
       throw new HttpError(400, "invalid", "key_fingerprint must look like 4F2A-91C3-0B7E-55D1");
     }
-    this.db.prepare(`UPDATE accounts SET key_fingerprint = ? WHERE id = ?`).run(fp, accountId);
+    this.db.transaction(() => {
+      const before = this.account(accountId).key_fingerprint;
+      this.db.prepare(`UPDATE accounts SET key_fingerprint = ? WHERE id = ?`).run(fp, accountId);
+      // Agent keys derive from the account key: a new one makes every registered agent kid stale. Until
+      // `herald agent key` is run again for an agent, its items count like any sealed with an old key.
+      if (before !== fp) this.db.prepare(`UPDATE agents SET key_kid = NULL WHERE account_id = ?`).run(accountId);
+    })();
     return this.account(accountId);
   }
 

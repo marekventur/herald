@@ -58,7 +58,7 @@ public struct AccountKey: Sendable {
 
     /// An agent's own key, derived from this account key (e2e.mjs agentKey). An app that should see only its own
     /// items holds it instead of the account key. The phone opens such an agent's items with it, picked by kid, and
-    /// seals every answer and message with it, so the agent can read them whichever key it holds.
+    /// seals answers and messages to those items with it (HeraldClient.sealingKey).
     public func agentKey(_ agent: String) -> AccountKey {
         let raw = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: rawValue), salt: Data(),
                                          info: Data("herald/v1/agent|\(agent)".utf8), outputByteCount: 32)

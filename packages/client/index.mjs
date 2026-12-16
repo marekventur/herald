@@ -61,7 +61,11 @@ function asUsage(fn) {
   }
 }
 
-/** `{keys, raw}`: raw is null when the caller passed keys already derived (then no agent key can be derived). */
+/**
+ * `{keys, raw}`: raw is null when the caller passed keys already derived. Such a client reads its own items and their
+ * answers (the phone seals an answer with the key that sealed the item), but can't derive agent keys, so it can't read
+ * another agent's items sealed with that agent's own key. Pass the raw key for that.
+ */
 function toKeys(key, what) {
   if (key && typeof key === "object" && !(key instanceof Uint8Array) && key.enc && key.mac) return { keys: key, raw: null };
   try {
@@ -399,10 +403,18 @@ export class Herald {
     try {
       r = await this.request("GET", `/v1/items/${await this.#kid(key, agent)}${q}`);
     } catch (err) {
-      // Another agent may post with its own key, which makes other key ids: try those.
-      const own = agent ? this.#keysFor(agent).slice(this.#ring.length) : [];
-      if (!(err instanceof HeraldError && err.code === "not_found") || own.length === 0) throw err;
-      r = await this.request("GET", `/v1/items/${asUsage(() => keyId(own[0], agent, key))}${q}`);
+      if (!(err instanceof HeraldError && err.code === "not_found") || !agent) throw err;
+      // Another agent may post with its own key (from the current account key or the previous one), which makes
+      // other key ids: try those. One request each, only after a miss.
+      for (const k of this.#keysFor(agent).slice(this.#ring.length)) {
+        try {
+          r = await this.request("GET", `/v1/items/${asUsage(() => keyId(k, agent, key))}${q}`);
+          break;
+        } catch (e) {
+          if (!(e instanceof HeraldError && e.code === "not_found")) throw e;
+        }
+      }
+      if (!r) throw err;
     }
     return decryptItem(this.#keysFor(r.item.agent), r.item, key);
   }

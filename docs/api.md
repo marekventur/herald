@@ -67,10 +67,12 @@ One 32-byte **account key**, made by `herald init`. Three keys are derived from 
 `HKDF-SHA256(account key, salt empty, info "herald/v1/agent|<agent name>", 32 bytes)`. From it, the same three keys
 are derived as above, so it has its own `kid`. An app given only its agent key can read and write only that agent's
 items. The agent seals and computes `key_id`s with whichever key it holds. The phone and the account-key holder derive
-the agent key themselves and open an envelope with whichever key its `kid` names. **The phone seals every answer and
-human message with the agent's key**, for every agent, so the agent can read them whichever key it holds. The server
+the agent key themselves and open an envelope with whichever key its `kid` names. **The phone seals each answer and
+human message with the key that sealed its item**, so the agent can read it whichever key it holds; agents without
+their own key get the account key, as before. The server
 learns an agent key's `kid` (`PATCH /v1/admin/agents/:name {key_kid}`, which `herald agent key` does), only so that
-the badge counts that agent's items. Rotating the account key changes every agent key.
+the badge counts that agent's items. Rotating the account key changes every agent key, and setting a new
+fingerprint clears every `key_kid`.
 
 **Envelope:** `hv1.<kid>.<base64url(nonce[12] | ciphertext | tag[16])>`. The plaintext is UTF-8 JSON. The layout is
 CryptoKit's `AES.GCM.SealedBox.combined`. Every envelope is bound to where it belongs by its additional data:

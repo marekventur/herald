@@ -316,6 +316,17 @@ public struct HeraldClient: Sendable {
         return own.kid == kid ? own : key
     }
 
+    /// The key to seal an answer or message with: the one that sealed the item (`itemKid`), so its agent can read it
+    /// whichever key the agent holds. An agent without its own key gets the account key, as before agent keys.
+    /// Without `itemKid`, the item is fetched to find out.
+    func sealingKey(itemId: Int, agent: String, itemKid: String?) async throws -> AccountKey {
+        var kid = itemKid
+        if kid == nil { kid = try await item(itemId).envelope.flatMap(Envelope.kid(of:)) }
+        guard let kid, kid != key.kid else { return key }
+        let own = key.agentKey(agent)
+        return own.kid == kid ? own : key
+    }
+
     public func decrypt(_ item: ServerItem) -> DecryptedItem {
         var out = DecryptedItem(server: item)
         do {
@@ -360,11 +371,11 @@ public struct HeraldClient: Sendable {
     public func answer(itemId: Int, agent: String, keyId: String, shownRevision: Int, shownMac: String,
                        optionId: String? = nil, optionLabel: String? = nil, text: String? = nil,
                        answerId: String = UUID().uuidString, at: Date = Date(),
-                       shownUpdatedAt: String? = nil) async throws -> ServerItem {
+                       shownUpdatedAt: String? = nil, itemKid: String? = nil) async throws -> ServerItem {
         let content = AnswerContent(optionId: optionId, optionLabel: optionLabel, text: text, shownMac: shownMac,
                                     deviceId: deviceId.uuidString.lowercased(), at: at)
-        // The agent's own key: an app that holds only that can read it, and so can the CLI, which derives it.
-        let envelope = try key.agentKey(agent).seal(content, role: .answer, agent: agent, keyId: keyId)
+        let envelope = try await sealingKey(itemId: itemId, agent: agent, itemKid: itemKid)
+            .seal(content, role: .answer, agent: agent, keyId: keyId)
         struct Body: Encodable { let envelope: String; let answer_id: String; let shown_revision: Int; let updated_at: String? }
         struct R: Decodable { let item: ServerItem }
         let r: R = try await call("POST", "/v1/inbox/\(itemId)/answer",
@@ -378,8 +389,9 @@ public struct HeraldClient: Sendable {
     /// (with `answer` too).
     @discardableResult
     public func sendMessage(_ text: String, itemId: Int, agent: String, keyId: String,
-                            messageId: String = UUID().uuidString, shownUpdatedAt: String? = nil) async throws -> ServerItem {
-        let envelope = try key.agentKey(agent).sealMessage(text, sender: .human, messageId: messageId, agent: agent, keyId: keyId)
+                            messageId: String = UUID().uuidString, shownUpdatedAt: String? = nil,
+                            itemKid: String? = nil) async throws -> ServerItem {
+        let envelope = try await sealingKey(itemId: itemId, agent: agent, itemKid: itemKid).sealMessage(text, sender: .human, messageId: messageId, agent: agent, keyId: keyId)
         struct Body: Encodable { let envelope: String; let message_id: String; let updated_at: String? }
         struct R: Decodable { let item: ServerItem }
         let r: R = try await call("POST", "/v1/inbox/\(itemId)/messages",

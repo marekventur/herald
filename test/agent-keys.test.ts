@@ -21,7 +21,7 @@ afterEach(async () => h.close());
 
 const yesNo = [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }];
 
-/** The phone's side, as the app does it: open with whichever key the envelope names; seal with the agent's key. */
+/** The phone's side, as the app does it: open with whichever key the envelope names; seal with the same key. */
 function phoneKeys(agent: string) {
   return [e2e.deriveKeys(accountRaw), e2e.deriveKeys(e2e.agentKey(accountRaw, agent))];
 }
@@ -29,7 +29,8 @@ async function phoneAnswer(phone: { token: string; id: string }, agent: string, 
   const items = (await h.req("GET", "/v1/inbox", phone.token)).body.items.filter((i: any) => i.agent === agent && i.state === "open");
   const raw = items.at(-1);
   const content = e2e.openAny(phoneKeys(agent), e2e.aad.item(agent, raw.key_id), raw.envelope);
-  const envelope = e2e.encryptAnswer(phoneKeys(agent)[1], agent, raw.key_id, {
+  const sealer = phoneKeys(agent).find((k) => k.kid === e2e.envelopeKid(raw.envelope))!;
+  const envelope = e2e.encryptAnswer(sealer, agent, raw.key_id, {
     option_id: optionId,
     option_label: optionId,
     shown_mac: content.mac,
@@ -73,7 +74,7 @@ describe("agent keys", () => {
     assert.equal(ev.stale, false);
   });
 
-  test("the account-key holder reads an app's items and answers, and its own answers sealed with its agent key", async () => {
+  test("the account-key holder reads an app's items and answers, and its own as before", async () => {
     const { agent: qyg, device } = await h.setup({ agent: "qyg" });
     const watcher = await h.addAgent("hos", true);
     const app = new Herald({ url: h.base, token: qyg.token, key: e2e.agentKey(accountRaw, "qyg") });
@@ -89,12 +90,31 @@ describe("agent keys", () => {
     const evs = await hos.events({ agents: ["qyg"] });
     assert.equal(evs.find((e) => e.type === "answered")?.option_id, "no");
 
-    // hos posts with the account key as before; the phone answers with hos's agent key; hos reads it.
+    // hos posts with the account key as before, so the phone answers with that; an old client could read it too.
     await hos.post({ key: "own", title: "Mine?", options: yesNo });
     await phoneAnswer(device, "hos", "yes");
     const own = (await hos.events()).find((e) => e.key === "own");
     assert.equal(own?.option_id, "yes");
     assert.equal(own?.stale, false);
+  });
+
+  test("get --agent finds an app's item posted with an agent key from the previous account key", async () => {
+    const { agent: qyg } = await h.setup({ agent: "qyg" });
+    const watcher = await h.addAgent("hos", true);
+    const oldRaw = accountRaw;
+    await new Herald({ url: h.base, token: qyg.token, key: e2e.agentKey(oldRaw, "qyg") }).post({ key: "q", title: "Old" });
+    const newRaw = crypto.randomBytes(32);
+    const hos = new Herald({ url: h.base, token: watcher.token, key: newRaw, previousKey: oldRaw });
+    assert.equal((await hos.get("q", { agent: "qyg" })).title, "Old");
+    await assert.rejects(hos.get("nope", { agent: "qyg" }), (e: any) => e.code === "not_found");
+  });
+
+  test("a client given derived keys still reads answers to its own items", async () => {
+    const { agent, device } = await h.setup({ agent: "qyg" });
+    const app = new Herald({ url: h.base, token: agent.token, key: e2e.deriveKeys(e2e.agentKey(accountRaw, "qyg")) });
+    await app.post({ key: "q", title: "Go?", options: yesNo });
+    await phoneAnswer(device, "qyg", "yes");
+    assert.equal((await app.events())[0].option_id, "yes");
   });
 
   test("an app's key opens nothing of another agent's", async () => {
@@ -125,5 +145,14 @@ describe("agent keys", () => {
     }
     assert.equal((await h.req("PATCH", "/v1/admin/agents/qyg", h.admin, { key_kid: null })).body.agent.key_kid, null);
     assert.equal(await badge(), 0);
+
+    // A new account key clears every registered kid: they derive from the old one.
+    await h.req("PATCH", "/v1/admin/agents/qyg", h.admin, { key_kid: kid });
+    const same = e2e.deriveKeys(accountRaw).fingerprint;
+    await h.req("PUT", "/v1/admin/account", h.admin, { key_fingerprint: same });
+    assert.equal(await badge(), 1, "the same fingerprint again changes nothing");
+    await h.req("PUT", "/v1/admin/account", h.admin, { key_fingerprint: e2e.deriveKeys(crypto.randomBytes(32)).fingerprint });
+    const agents = (await h.req("GET", "/v1/admin/agents", h.admin)).body.agents;
+    assert.equal(agents.find((a: any) => a.name === "qyg").key_kid, null);
   });
 });

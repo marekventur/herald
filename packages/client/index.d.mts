@@ -118,6 +118,7 @@ export class Herald {
   constructor(opts: {
     url: string;
     token: string;
+    /** Raw (text or bytes) to read other agents' items sealed with their own keys; derived `Keys` can't derive those. */
     key?: string | Uint8Array | Keys;
     previousKey?: string | Uint8Array | Keys;
     identity?: Identity;

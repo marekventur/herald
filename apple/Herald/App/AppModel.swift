@@ -407,7 +407,7 @@ final class AppModel: ObservableObject {
             try await client.answer(itemId: item.server.id, agent: item.server.agent, keyId: item.server.keyId,
                                     shownRevision: item.server.revision, shownMac: content.mac, optionId: optionId,
                                     optionLabel: content.options?.first { $0.id == optionId }?.label, text: text,
-                                    shownUpdatedAt: item.server.updatedAt)
+                                    shownUpdatedAt: item.server.updatedAt, itemKid: item.server.envelope.flatMap(Envelope.kid(of:)))
             await refreshAfterChange()
             return true
         } catch {
@@ -421,7 +421,7 @@ final class AppModel: ObservableObject {
         guard let client else { return false }
         do {
             try await client.sendMessage(text, itemId: item.server.id, agent: item.server.agent, keyId: item.server.keyId,
-                                         shownUpdatedAt: item.server.updatedAt)
+                                         shownUpdatedAt: item.server.updatedAt, itemKid: item.server.envelope.flatMap(Envelope.kid(of:)))
             await refreshAfterChange()
             return true
         } catch {
