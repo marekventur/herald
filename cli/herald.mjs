@@ -562,10 +562,6 @@ const COMMANDS = {
               "it can't reach or read them, and re-posting them makes duplicates. Close them first, or use a new agent.\n"
           );
         }
-        process.stderr.write(
-          "herald: note: phones and Macs need the Herald app from December 2026 or later to open items sealed with " +
-            "an agent key; older builds list them under \"Sealed with your old key\".\n"
-        );
         if (flags.json) out(flags, { agent: name, key: encodeKey(raw), kid }, null);
         else if (!process.stdout.isTTY) process.stdout.write(encodeKey(raw) + "\n"); // --print-secret into a pipe: the key alone
         else {
