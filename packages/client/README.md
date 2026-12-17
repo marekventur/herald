@@ -65,6 +65,11 @@ asking different things under one key can each take the other's answer for their
   [docs/api.md](../../docs/api.md); `images` are `{ data: Buffer, alt? }`. The result is `created`, `updated`,
   `unchanged`, `reopened`, or `closed`. `closed` means the person already dealt with it: nothing changed, so stop
   asking.
+- **A status** (`kind: "status"`, with `value` and `widget`) is a Home Screen widget, updated in place, that never
+  alerts ([docs/widgets.md](../../docs/widgets.md)). `post` lays the widget out in every size class first and throws
+  a `usage` error if it doesn't fit. `herald-client/widget` has the checker on its own: `checkWidget(tree)` returns
+  `{ ok, errors, warnings, notes }`, `widgetSvg(tree, "wide")` draws one size, and `resolveWidget(tree, "small")`
+  shows what that size gets.
 - `wait({ timeout?, since?, agents?, ackThrough?, onRetry? })` blocks until there are unacked events and returns them,
   decrypted. It returns `[]` after `timeout` seconds and never acks. It retries through server restarts. If the server
   is still unreachable at the deadline, it throws a `network` error.
