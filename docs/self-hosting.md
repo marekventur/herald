@@ -115,7 +115,7 @@ The server is a relay, not an archive. An hourly pass applies this:
 
 | What | Kept until | Then |
 |---|---|---|
-| Open item | closed, its `expires_at`, or 30 days without a re-post | expires; the agent gets an `expired` event |
+| Open item | closed, its `expires_at`, or 30 days without a re-post (a status: 90 days) | expires; the agent gets an `expired` event |
 | Closed item's content | 7 days (up to 30 while an answer or message under it is unacked) | ciphertext deleted, tombstone stays |
 | Tombstone | 90 days | deleted |
 | Event | acked and 7 days old (unacked: 30 days) | deleted |

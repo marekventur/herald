@@ -15,7 +15,7 @@ describe("retention", () => {
   test("the windows are the agreed ones", () => {
     assert.deepEqual(
       Object.fromEntries(Object.entries(RETENTION).map(([k, v]) => [k, v / DAY])),
-      { openWithoutRepost: 30, closedContent: 7, tombstone: 90, ackedEvents: 7, unackedEvents: 30, pushes: 7, revokedDevices: 30, pendingDevices: 1 }
+      { openWithoutRepost: 30, statusWithoutRepost: 90, closedContent: 7, tombstone: 90, ackedEvents: 7, unackedEvents: 30, pushes: 7, revokedDevices: 30, pendingDevices: 1 }
     );
   });
 

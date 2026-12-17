@@ -59,7 +59,7 @@ describe("status items", () => {
     assert.equal(await badge(), 1);
   });
 
-  test("doesn't expire for going without a re-post", async () => {
+  test("expires after 90 days without a re-post (not 30); a re-post renews it", async () => {
     const { agent } = await h.setup({ agent: "shop" });
     await h.post(agent, "today", { kind: "status", title: "Sales" });
     await h.post(agent, "note", { title: "A note" });
@@ -68,6 +68,13 @@ describe("status items", () => {
     const state = (k: string) => (h.herald.db.prepare("SELECT state FROM items WHERE key_id = ?").get(h.keyId("shop", k)) as any).state;
     assert.equal(state("today"), "open");
     assert.equal(state("note"), "expired");
+    await h.post(agent, "kept", { kind: "status", title: "Kept" });
+    h.clock.t += 50 * DAY;
+    await h.post(agent, "kept", { kind: "status", title: "Kept" }); // unchanged, but renews it
+    h.clock.t += 10 * DAY;
+    h.herald.applyRetention();
+    assert.equal(state("today"), "expired", "91 days without a re-post");
+    assert.equal(state("kept"), "open");
   });
 
   test("an item that becomes a status drops its queued alert; same content but a new flag is an update", async () => {

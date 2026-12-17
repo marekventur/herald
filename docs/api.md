@@ -147,12 +147,15 @@ Body: the fields above, plus these flags:
   gone out yet (held by quiet hours, or waiting for `notify_at`) is always sent once, with the latest content.
 - `reopen` (default false): the **only** way to reopen a closed item.
 - `status` (default false): a status item, shown in a Home Screen widget instead of the inbox
-  ([widgets.md](widgets.md)). It never alerts (the widgets are poked instead), doesn't count in the badge and doesn't
-  expire for going 30 days without a re-post. Plaintext, so the server knows not to alert; the content (`kind:
+  ([widgets.md](widgets.md)). It never alerts (the widgets are poked instead), doesn't count in the badge and expires
+  only after 90 days without a re-post. Plaintext, so the server knows not to alert; the content (`kind:
   "status"`, `value`, `widget`) is sealed as usual. Each post sets it, so an item can become a status and back.
   A status counts as an open item for the agent's quota. It is refused with 409 `status_unsupported` while any active
   device's app hasn't reported `features` containing `status` (`PATCH /v1/devices/me`, sent with `app_version`): an
-  older build would show it as an item it can't decrypt. Making an item a status also ends a repeating critical alert.
+  older build would show it as an item it can't decrypt. Treat that 409 as "retry later": one device not yet updated
+  holds up every status. The check is made at post time only, so a device added later on an old build still gets the
+  statuses already there. A status expires after 90 days without a re-post instead of 30, messages under it send no
+  push, and making an item a status ends a repeating critical alert.
 - `images` (optional): `[{id, envelope}]`, at most 4, the item's whole image set. Each is one image (PNG or JPEG,
   at most 1 MB before encryption) sealed by the CLI with AAD `herald/image/v1|<agent>|<key_id>|<id>`. `id` is
   HMAC(mac key, `image\0<sha256>`) truncated like `key_id`, so it reveals nothing about the image. The item's own

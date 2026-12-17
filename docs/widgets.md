@@ -22,8 +22,15 @@ widget fetches and decrypts the new tree itself. The tree never travels in a pus
 
 The same as for any item: ciphertext, plus a plaintext `status: true` on the post. That flag only tells it
 to treat the item as a status: no alert push (the widgets are still poked), not counted in the app's badge,
-and never expired for going a while without a re-post. It still counts as an open item for the agent's quota. Until
-every phone and Mac on the account runs an app that can show statuses, the server refuses them (409, `status_unsupported`).
+and it expires only after 90 days without a re-post (30 for other items). A re-post renews it, changed or not, so an
+agent that keeps a status quiet for weeks re-posts it now and then. It counts as an open item for the agent's quota.
+Messages under a status send no push either.
+
+Until every phone and Mac on the account runs an app that can show statuses, the server refuses them (409,
+`status_unsupported`, naming the devices). Treat that as "try again later", not as a failure: one phone that hasn't
+been updated, or not opened since, holds up every status on the account until it is. The check is made at each post,
+so a device added later on an old build isn't stopped from receiving statuses already posted; it shows them as items
+it can't decrypt until it's updated.
 Everything about the widget is inside the envelope.
 
 ## Status content

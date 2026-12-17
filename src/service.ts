@@ -178,6 +178,11 @@ export const RETENTION = {
   /** An open item nobody re-posted for this long is expired. */
   openWithoutRepost: 30 * DAY,
   /**
+   * The same for a status (docs/widgets.md), longer: it may rightly sit unchanged for weeks, but one whose agent
+   * is gone must not stay on the Home Screen and in the quota for ever. A re-post, changed or not, renews it.
+   */
+  statusWithoutRepost: 90 * DAY,
+  /**
    * A closed item's ciphertext is kept this long (recently done in the app), then deleted. Longer, up to
    * unackedEvents, while the agent hasn't acked an answer or message: it needs the item to check them.
    */
@@ -1808,8 +1813,11 @@ export class Herald {
     const visible = AGENT_VISIBLE.map((t) => `'${t}'`).join(",");
     const done = this.db.transaction(() => {
       const abandoned = this.db
-        .prepare(`SELECT * FROM items WHERE state IN ('open', 'snoozed') AND status = 0 AND last_posted_at <= ?`)
-        .all(now - RETENTION.openWithoutRepost) as ItemRow[];
+        .prepare(
+          `SELECT * FROM items WHERE state IN ('open', 'snoozed')
+             AND last_posted_at <= CASE WHEN status = 1 THEN ? ELSE ? END`
+        )
+        .all(now - RETENTION.statusWithoutRepost, now - RETENTION.openWithoutRepost) as ItemRow[];
       for (const row of abandoned) this.expireItem(row, now);
 
       const contentDeleted = this.db

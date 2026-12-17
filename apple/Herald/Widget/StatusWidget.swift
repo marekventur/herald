@@ -122,9 +122,9 @@ struct StatusProvider: AppIntentTimelineProvider {
         guard item.server.state.isOpen else {
             return StatusEntry(date: now, content: .message(title: content.title, text: "Dismissed"))
         }
-        let link = content.links?.first.flatMap { URL(string: $0.url) }
+        let tap = content.links?.first.flatMap { URL(string: $0.url) }
         return StatusEntry(date: now, content: .status(title: content.title, value: content.value, widget: content.widget,
-                                                       isPrivate: content.isPrivate, link: link))
+                                                       isPrivate: content.isPrivate, link: tap))
     }
 }
 
