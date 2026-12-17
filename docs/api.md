@@ -154,7 +154,9 @@ Body: the fields above, plus these flags:
   device's app hasn't reported `features` containing `status` (`PATCH /v1/devices/me`, sent with `app_version`): an
   older build would show it as an item it can't decrypt. Treat that 409 as "retry later": one device not yet updated
   holds up every status. The check is made at post time only, so a device added later on an old build still gets the
-  statuses already there. A status expires after 90 days without a re-post instead of 30, messages under it send no
+  statuses already there. Only a new status is checked: re-posting one that exists always works. The flag is what makes
+  an item a status for the server: a raw-API client that seals `kind: "status"` without `status: true` gets an
+  ordinary, alerting item (the client library and CLI always send both). A status expires after 90 days without a re-post instead of 30, messages under it send no
   push, and making an item a status ends a repeating critical alert.
 - `images` (optional): `[{id, envelope}]`, at most 4, the item's whole image set. Each is one image (PNG or JPEG,
   at most 1 MB before encryption) sealed by the CLI with AAD `herald/image/v1|<agent>|<key_id>|<id>`. `id` is

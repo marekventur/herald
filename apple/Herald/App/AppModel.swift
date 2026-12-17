@@ -325,6 +325,8 @@ final class AppModel: ObservableObject {
     }
 
     private lazy var refresher = SharedRefresh { [weak self] in self?.loading = $0 }
+    /// Whether this launch has told the server its version and what it can show (see fetchInbox).
+    private var reportedFeatures = false
 
     /// Bring the list up to date; joins a refresh already under way.
     func refresh() async {
@@ -367,6 +369,11 @@ final class AppModel: ObservableObject {
             await NotificationCleanup.sweep(inbox.items, askedAt: asked)
             guard self.link == link, !Task.isCancelled else { return }
             try? await UNUserNotificationCenter.current().setBadgeCount(inbox.badge)
+            // Its version and what it can show (statuses), apart from the push token: a device whose push
+            // registration fails must not hold up every status on the account. Once a launch, after a good sync.
+            if !reportedFeatures, self.link == link {
+                reportedFeatures = (try? await client.updateDevice(appVersion: Self.appVersion)) != nil
+            }
             // Only Settings shows it (this device's name), so the list doesn't wait for it.
             if me == nil, let fetched = try? await client.me(), self.link == link { me = fetched }
         } catch where self.link != link || Task.isCancelled {

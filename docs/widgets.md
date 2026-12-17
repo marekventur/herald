@@ -28,9 +28,9 @@ Messages under a status send no push either.
 
 Until every phone and Mac on the account runs an app that can show statuses, the server refuses them (409,
 `status_unsupported`, naming the devices). Treat that as "try again later", not as a failure: one phone that hasn't
-been updated, or not opened since, holds up every status on the account until it is. The check is made at each post,
-so a device added later on an old build isn't stopped from receiving statuses already posted; it shows them as items
-it can't decrypt until it's updated.
+been updated, or not opened since, holds up every new status on the account until it is. Only new statuses are
+checked: re-posting one that exists always works, so it stays alive. A device added later on an old build therefore
+still receives the statuses already there, and shows them as items it can't decrypt until it's updated.
 Everything about the widget is inside the envelope.
 
 ## Status content

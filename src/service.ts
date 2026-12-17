@@ -748,11 +748,12 @@ export class Herald {
     const keyId = validateKeyId(rawKeyId);
     const input = validateItemInput(body);
     const now = this.now();
-    if (input.status) this.checkStatusSupported(agent.account_id);
 
     const out = this.db.transaction(() => {
       const before = this.storedBytes(agent.id);
       const existing = this.itemRow(agent.id, keyId);
+      // Only for a new status: an existing one is already on every device, and must stay renewable by re-posts.
+      if (input.status && existing?.status !== 1) this.checkStatusSupported(agent.account_id);
 
       if (!existing) {
         const id = Number(
