@@ -87,6 +87,34 @@ describe("status items", () => {
     assert.equal(alerts().length, 0);
   });
 
+  test("refused while a device runs an app from before status items; allowed once it says it can show them", async () => {
+    const { agent } = await h.setup({ agent: "shop" });
+    const old = await h.addPhone({ features: null });
+    const r = await h.post(agent, "today", { kind: "status", title: "Sales" });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, "status_unsupported");
+    assert.match(r.body.error.message, /Test iPhone/);
+    assert.equal((await h.post(agent, "note", { title: "An ordinary item" })).status, 201, "other items are fine");
+    assert.equal((await h.req("PATCH", "/v1/devices/me", old.token, { features: "status" })).status, 200);
+    assert.equal((await h.post(agent, "today", { kind: "status", title: "Sales" })).status, 201);
+  });
+
+  test("a critical alert that was repeating stops when the item becomes a status", async () => {
+    const { agent } = await h.setup({ agent: "pager" });
+    await h.req("PATCH", "/v1/admin/agents/pager", h.admin, { priority_cap: "critical" });
+    await h.post(agent, "fire", { title: "Prod is down", priority: "critical" });
+    await h.herald.tick();
+    assert.equal(alerts().length, 1);
+    await h.post(agent, "fire", { kind: "status", title: "Prod", value: "down", priority: "critical" });
+    const row = h.herald.db.prepare("SELECT repeat_from FROM items").get() as { repeat_from: number | null };
+    assert.equal(row.repeat_from, null);
+    for (let i = 0; i < 20; i++) {
+      h.clock.t += 60_000;
+      await h.herald.tick();
+    }
+    assert.equal(alerts().length, 1, "no repeats");
+  });
+
   test("the server rejects a non-boolean status", async () => {
     const { agent } = await h.setup({ agent: "shop" });
     const content = e2e.validateContent("k", { title: "x" });

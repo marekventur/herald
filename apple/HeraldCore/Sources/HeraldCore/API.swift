@@ -250,8 +250,13 @@ public struct HeraldClient: Sendable {
     }
 
     /// `widgetToken`: the WidgetKit push token in hex, or "" for none (no widgets placed).
+    /// What this build can show, for the server (devices.features): it refuses what an older build would choke on.
+    public static let features = ["status"]
+
     public func updateDevice(pushToken: String? = nil, pushEnvironment: PushEnvironment? = nil, timeZone: String? = nil, appVersion: String? = nil, name: String? = nil, widgetToken: String? = nil) async throws -> DeviceInfo {
         var body: [String: String] = [:]
+        // Each time the app reports its version, it says what it can show too.
+        if appVersion != nil { body["features"] = Self.features.joined(separator: ",") }
         if let pushToken { body["push_token"] = pushToken }
         if let widgetToken { body["widget_token"] = widgetToken }
         if let pushEnvironment { body["push_env"] = pushEnvironment.rawValue }

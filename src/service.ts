@@ -70,6 +70,7 @@ export interface DeviceRow {
   widget_token: string | null;
   tz: string | null;
   app_version: string | null;
+  features: string | null;
   created_at: number;
   activated_at: number | null;
   last_seen_at: number | null;
@@ -742,6 +743,7 @@ export class Herald {
     const keyId = validateKeyId(rawKeyId);
     const input = validateItemInput(body);
     const now = this.now();
+    if (input.status) this.checkStatusSupported(agent.account_id);
 
     const out = this.db.transaction(() => {
       const before = this.storedBytes(agent.id);
@@ -792,13 +794,15 @@ export class Herald {
         .prepare(
           `UPDATE items SET envelope = ?, preview = ?, content_mac = ?, priority = ?, notify_at = ?, expires_at = ?,
              state = ?, snooze_until = ?, revision = ?, last_posted_at = ?, updated_at = ?, closed_at = ?, closed_by = ?,
-             content_deleted_at = NULL, status = ?
+             content_deleted_at = NULL, status = ?, repeat_from = CASE WHEN ? THEN NULL ELSE repeat_from END
            WHERE id = ?`
         )
         .run(
           input.envelope, input.preview, input.content_mac, input.priority, input.notify_at, input.expires_at,
           state, closed ? null : existing.snooze_until, revision, now, now,
-          closed ? null : existing.closed_at, closed ? null : existing.closed_by, input.status ? 1 : 0, existing.id
+          closed ? null : existing.closed_at, closed ? null : existing.closed_by, input.status ? 1 : 0,
+          // A critical alert that was repeating stops: a status never pages.
+          input.status ? 1 : 0, existing.id
         );
       if (closed) {
         // Counted after the UPDATE above, so this item is already among the open ones.
@@ -840,6 +844,26 @@ export class Herald {
         ? `${agent.name} has its own key (kid ${agent.key_kid}) but this was sealed with kid ${kid}: its items will have other key ids`
         : undefined;
     return { status: out.status, result: out.result, item: this.itemJson(out.row, agent.name), ...(warning ? { warning } : {}) };
+  }
+
+  /**
+   * An app build from before status items can't decode their content: it would show them as items it can't
+   * decrypt. So a status is refused while any active device hasn't said it can show one (devices.features).
+   */
+  private checkStatusSupported(accountId: number) {
+    const old = this.db
+      .prepare(
+        `SELECT name FROM devices WHERE account_id = ? AND status = 'active'
+           AND (features IS NULL OR instr(',' || features || ',', ',status,') = 0)`
+      )
+      .all(accountId) as { name: string }[];
+    if (old.length) {
+      throw new HttpError(
+        409,
+        "status_unsupported",
+        `status items need a newer Herald app on ${old.map((d) => d.name).join(", ")}: update it (and open it once), then post again`
+      );
+    }
   }
 
   /** Each post carries the item's whole image set; images it no longer lists are dropped. */
@@ -1127,6 +1151,13 @@ export class Herald {
       sets.push("app_version = ?");
       params.push(String(input.app_version).slice(0, 40));
     }
+    if (input.features !== undefined) {
+      if (input.features !== null && (typeof input.features !== "string" || !/^[a-z0-9_,-]{0,200}$/.test(input.features))) {
+        throw new HttpError(400, "invalid", "features must be comma-separated names");
+      }
+      sets.push("features = ?");
+      params.push(input.features || null);
+    }
     if (input.name !== undefined && typeof input.name === "string" && input.name.trim()) {
       sets.push("name = ?");
       params.push(input.name.trim().slice(0, 60));
@@ -1151,6 +1182,7 @@ export class Herald {
       widgets: d.widget_token !== null,
       tz: d.tz,
       app_version: d.app_version,
+      features: d.features ? d.features.split(",") : [],
       created_at: iso(d.created_at),
       activated_at: iso(d.activated_at),
       last_seen_at: iso(d.last_seen_at),
@@ -1744,7 +1776,7 @@ export class Herald {
     const due = this.db
       .prepare(
         `SELECT i.* FROM items i
-          WHERE i.state = 'open' AND i.repeat_from IS NOT NULL AND i.repeat_from <= ? AND ? < i.repeat_from + ?
+          WHERE i.state = 'open' AND i.status = 0 AND i.repeat_from IS NOT NULL AND i.repeat_from <= ? AND ? < i.repeat_from + ?
             AND NOT EXISTS (SELECT 1 FROM pushes p WHERE p.item_id = i.id AND p.sent_at IS NULL AND p.cancelled_at IS NULL)
             AND (SELECT MAX(p.sent_at) FROM pushes p WHERE p.item_id = i.id AND p.reason != 'message' AND p.sent_at >= i.repeat_from) <= ?`
       )

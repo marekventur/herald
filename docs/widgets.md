@@ -22,7 +22,9 @@ widget fetches and decrypts the new tree itself. The tree never travels in a pus
 
 The same as for any item: ciphertext, plus a plaintext `status: true` on the post. That flag only tells it
 to treat the item as a status: no alert push (the widgets are still poked), not counted in the app's badge,
-and never expired for going a while without a re-post. Everything about the widget is inside the envelope.
+and never expired for going a while without a re-post. It still counts as an open item for the agent's quota. Until
+every phone and Mac on the account runs an app that can show statuses, the server refuses them (409, `status_unsupported`).
+Everything about the widget is inside the envelope.
 
 ## Status content
 

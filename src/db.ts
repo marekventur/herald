@@ -233,6 +233,11 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE items ADD COLUMN status INTEGER NOT NULL DEFAULT 0;
   `,
+  // What a device's app can show, comma-separated ("status"). An app build that predates a feature sends
+  // nothing, so the server can refuse what it would choke on.
+  `
+  ALTER TABLE devices ADD COLUMN features TEXT;
+  `,
 ];
 
 /** `upTo` is for tests that need a database as an older version left it. */
