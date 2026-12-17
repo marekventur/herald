@@ -40,8 +40,11 @@ final class AppModel: ObservableObject {
         lastSynced = cached.savedAt
     }
 
+    /// Status items aren't in the inbox: they live in their widget (docs/widgets.md).
     private static func list(_ inbox: Inbox, _ client: HeraldClient) -> [DecryptedItem] {
-        inbox.items.filter { $0.state != .deleted }.map(client.decrypt).sorted(by: order)
+        inbox.items.filter { $0.state != .deleted && !$0.isStatus }.map(client.decrypt)
+            .filter { $0.content?.kind != .status }
+            .sorted(by: order)
     }
 
     var client: HeraldClient? { link.map { HeraldClient($0) } }

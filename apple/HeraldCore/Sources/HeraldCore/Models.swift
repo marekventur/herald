@@ -2,6 +2,8 @@ import Foundation
 
 public enum ItemKind: String, Codable, Sendable {
     case notice, todo, question
+    /// A Home Screen widget, not an inbox item: never alerts (docs/widgets.md).
+    case status
 }
 
 public struct ItemOption: Codable, Equatable, Hashable, Sendable {
@@ -61,9 +63,13 @@ public struct ItemContent: Codable, Equatable, Sendable {
     public var images: [ItemImage]?
     /// ISO-8601.
     public var due: String?
+    /// A status only: the one number or word that matters, for the Lock Screen and as the fallback.
+    public var value: String?
+    /// A status only: the widget tree the agent drew (docs/widgets.md).
+    public var widget: JSONValue?
 
     enum CodingKeys: String, CodingKey {
-        case v, key, mac, kind, title, body, options, group, links, images, due
+        case v, key, mac, kind, title, body, options, group, links, images, due, value, widget
         case allowText = "allow_text"
         case isPrivate = "private"
     }

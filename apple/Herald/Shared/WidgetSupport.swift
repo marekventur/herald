@@ -6,6 +6,8 @@ import WidgetKit
 /// its kind, its deep links, and how to ask it to refresh.
 enum HeraldWidgets {
     static let kind = "HeraldInbox"
+    /// The Status widget (docs/widgets.md). Both kinds share one push token.
+    static let statusKind = "HeraldStatus"
 
     /// Ask WidgetKit to fetch again (after the app refreshed, or a push arrived).
     static func reloadAll() {
@@ -29,7 +31,7 @@ enum HeraldWidgets {
     @available(iOS 26.0, macOS 26.0, *)
     static func syncPushToken() async {
         guard let configurations = try? await WidgetCenter.shared.currentConfigurations() else { return }
-        guard configurations.contains(where: { $0.kind == kind }) else {
+        guard configurations.contains(where: { $0.kind == kind || $0.kind == statusKind }) else {
             await sendPushToken(nil)
             return
         }
