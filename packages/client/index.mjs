@@ -206,6 +206,7 @@ function decryptItem(ring, item, key = null) {
     group: c.group,
     links: c.links,
     due: c.due,
+    ...(c.kind === "status" ? { value: c.value ?? null, widget: c.widget ?? null } : {}),
     answer: decryptAnswer(ring, item.agent, item.key_id, item.answer, c.mac ?? null),
     ...(item.messages?.length ? { messages: decryptMessages(ring, item.agent, item.key_id, item.messages) } : {}),
   };
@@ -330,6 +331,7 @@ export class Herald {
       realert: !!realert,
       reopen: !!reopen,
       images: sealed.images,
+      ...(content.kind === "status" ? { status: true } : {}),
     });
     // Only when the new item is live: if the person closed it, the old one stays as it is.
     if (r.result !== "closed") await this.#retireOldKeyTwin(agent, content.key);

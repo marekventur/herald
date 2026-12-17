@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { E2EError, agentKey, decodeKey, deriveKeys, encodeKey, newAccountKey } from "../packages/client/e2e.mjs";
 import { Herald, HeraldError, request } from "../packages/client/index.mjs";
+import { CLASSES, checkWidget, widgetSvg } from "../packages/client/widget.mjs";
 
 // 8: refused by a quota or because the server is short of storage. Not worth retrying as is.
 const EXIT = { ok: 0, other: 1, usage: 2, auth: 3, notFound: 4, conflict: 5, key: 6, network: 7, refused: 8 };
@@ -34,7 +35,7 @@ class CliError extends Error {
 const REPEATABLE = new Set(["option", "link", "image", "alt"]);
 const BOOLEAN = new Set([
   "json", "allow-text", "private", "realert", "reopen", "open", "all", "sensitive", "read-all", "force", "print", "help",
-  "no-wait", "done", "dismiss", "print-secret", "show-link",
+  "no-wait", "done", "dismiss", "print-secret", "show-link", "dark",
 ]);
 
 /**
@@ -55,7 +56,7 @@ function refuseSecret(what) {
 }
 const VALUED = new Set([
   "ack-through", "agent", "agents", "as", "body", "body-file", "due", "expires", "group", "import", "key", "kind", "notify-at",
-  "priority", "priority-cap", "recommend", "since", "state", "tier", "timeout", "title", "url",
+  "priority", "priority-cap", "recommend", "since", "state", "tier", "timeout", "title", "url", "value", "widget", "svg",
 ]);
 
 function parseArgs(argv) {
@@ -297,7 +298,29 @@ function contentFromFlags(flags, me) {
   input.due = parseWhen(flags.due, "due");
   input.expires = parseWhen(flags.expires, "expires");
   input.notify_at = parseWhen(flags["notify-at"], "notify-at");
+  if (flags.value !== undefined) input.value = flags.value;
+  if (flags.widget !== undefined) {
+    input.widget = readWidget(flags.widget);
+    // The library checks it too, but here each problem gets its own line.
+    const check = checkWidget(input.widget);
+    if (!check.ok) throw new CliError(`the widget doesn't pass its check:\n  ${check.errors.join("\n  ")}`, EXIT.usage);
+  }
   return input; // the library validates it
+}
+
+/** A widget tree from a JSON file, or stdin for "-". */
+function readWidget(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file === "-" ? 0 : file, "utf8");
+  } catch (err) {
+    throw new CliError(`--widget ${file}: ${err.message}`, EXIT.usage);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new CliError(`--widget ${file} is not JSON: ${err.message}`, EXIT.usage);
+  }
 }
 
 const enc = encodeURIComponent;
@@ -317,6 +340,41 @@ const COMMANDS = {
       return;
     }
     out(flags, { result: r.result, key: input.key, revision, state }, (v) => `${v.result} ${v.key} (revision ${v.revision}, ${v.state})`);
+  },
+
+  /** A status item: a Home Screen widget, never an alert (docs/widgets.md). Same as post --kind status. */
+  async status({ positional, flags }) {
+    const key = positional[0] ?? flags.key;
+    if (!key || !flags.title) throw new CliError("usage: herald status KEY --title T [--value V] [--widget FILE]", EXIT.usage);
+    if (flags.kind && flags.kind !== "status") throw new CliError("herald status posts a status; use herald post for other kinds", EXIT.usage);
+    return COMMANDS.post({ flags: { ...flags, key, kind: "status" } });
+  },
+
+  /** Lays a widget tree out in every size class, as `herald status` does before posting; --svg draws them. */
+  async widget({ positional, flags }) {
+    const [sub, file] = positional;
+    if (sub !== "check" || !file) throw new CliError("usage: herald widget check FILE [--svg DIR] [--dark]", EXIT.usage);
+    const tree = readWidget(file);
+    const check = checkWidget(tree);
+    const drawn = [];
+    if (flags.svg && check.errors.every((e) => /^(small|wide|tall|large): /.test(e))) {
+      fs.mkdirSync(flags.svg, { recursive: true });
+      for (const cls of CLASSES) {
+        const f = path.join(flags.svg, `${cls}${flags.dark ? "-dark" : ""}.svg`);
+        fs.writeFileSync(f, widgetSvg(tree, cls, { dark: !!flags.dark }));
+        drawn.push(f);
+      }
+    }
+    out(flags, { ...check, ...(drawn.length ? { svg: drawn } : {}) }, (v) =>
+      [
+        v.ok ? "ok: fits every size class" : `${v.errors.length} error(s):`,
+        ...v.errors.map((e) => `  ${e}`),
+        ...(v.warnings.length ? ["warnings:", ...v.warnings.map((w) => `  ${w}`)] : []),
+        ...v.notes.map((n) => `note: ${n}`),
+        ...(v.svg ? [`drew ${v.svg.join(", ")}`] : []),
+      ].join("\n")
+    );
+    if (!check.ok) throw new CliError("the widget doesn't pass its check", EXIT.usage);
   },
 
   async resolve({ positional, flags }) {
@@ -704,6 +762,10 @@ Agent commands (token: HERALD_TOKEN, or ~/.config/herald/$HERALD_AGENT.token, or
               [--priority low|normal|high|critical] [--due WHEN] [--expires WHEN] [--notify-at WHEN]
               [--link label=url ...] [--image FILE [--alt TEXT] ...] [--group G] [--private] [--realert] [--reopen]
                                                        use one key per decision (deploy-42, not deploy)
+  herald status K --title T [--value V] [--widget FILE|-] [--link label=url] [--reopen]
+                                                       a Home Screen widget, updated in place; never alerts
+                                                       (docs/widgets.md). Checks the widget before posting
+  herald widget check FILE [--svg DIR] [--dark]        lay a widget out in every size class; --svg draws them
   herald resolve K [--state done|dismissed]
   herald delete K                                      wipe its content from the server now
   herald list [--open | --state S] [--all | --agent NAME]

@@ -137,6 +137,7 @@ export async function harness(): Promise<Harness> {
         realert: !!flags.realert,
         reopen: !!flags.reopen,
         images: sealed.images,
+        ...(content.kind === "status" ? { status: true } : {}),
       });
     },
     async phoneItem(phone, agent, key) {

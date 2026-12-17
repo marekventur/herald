@@ -23,7 +23,7 @@ let package = Package(
         .testTarget(
             name: "HeraldCoreTests",
             dependencies: ["HeraldCore"],
-            exclude: ["vectors.json"]
+            exclude: ["vectors.json", "widget-vectors.json"]
         ),
     ]
 )

@@ -613,6 +613,31 @@ test("a quota refusal exits 8, not 7: callers retry 7", async () => {
   assert.match(r.stderr, /image quota/);
 });
 
+test("herald status posts a widget after checking it; herald widget check draws it", async () => {
+  const good = path.join(dir, "good.json");
+  const bad = path.join(dir, "bad.json");
+  fs.writeFileSync(good, JSON.stringify({ stack: "v", children: [{ text: "Sales", size: 13 }, { text: "£148", size: 34, weight: "bold" }] }));
+  fs.writeFileSync(bad, JSON.stringify({ text: "A headline far too long for any widget", size: 34 }));
+
+  const checked = await json(["widget", "check", good, "--svg", path.join(dir, "svg")]);
+  assert.equal(checked.ok, true);
+  assert.equal(checked.svg.length, 4);
+  assert.match(fs.readFileSync(path.join(dir, "svg", "small.svg"), "utf8"), /£148/);
+  const failed = await run(["widget", "check", bad]);
+  assert.equal(failed.code, 2);
+  assert.match(failed.stdout, /small: widget: text .* doesn't fit/);
+
+  const refused = await run(["status", "sales", "--title", "Sales", "--widget", bad]);
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, /doesn't pass its check:\n  small:/);
+  const posted = await json(["status", "sales", "--title", "Sales", "--value", "£148", "--widget", good]);
+  assert.equal(posted.result, "created");
+  const item = await json(["get", "sales"]);
+  assert.equal(item.kind, "status");
+  assert.equal(item.value, "£148");
+  assert.equal(item.widget.children[1].text, "£148");
+});
+
 test("device revoke cuts the phone off", async () => {
   assert.equal((await run(["device", "revoke", phone.id])).code, 0);
   assert.equal((await phone.call("GET", "/v1/inbox")).status, 401);
