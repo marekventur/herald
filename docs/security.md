@@ -70,7 +70,7 @@ was the most intricate code in the CLI.
 ## What the app opens
 
 Item bodies are Markdown rendered without HTML. Links open only for `https:`, `mailto:` and Mail's `message:`
-scheme; `http:` and anything else is shown but not opened. A setup link (`herald://pair`) is never acted on without
+scheme; `http:` and anything else is shown but not opened. A link tapped in a status widget follows the same rule. A setup link (`herald://pair`) is never acted on without
 asking, and the app shows the server's address and the key's fingerprint before it pairs.
 
 ## Abuse limits

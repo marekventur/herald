@@ -61,11 +61,14 @@ struct HeraldApp: App {
             }
         }
         .environmentObject(model)
-        // A widget's item link (herald://item/<id>), or a setup link from the Camera app (herald://pair?…).
+        // A widget's item link (herald://item/<id>), a status widget's own link (iOS hands a widget's web links to
+        // its app, not to the browser), or a setup link from the Camera app (herald://pair?…).
         #if os(iOS)
         .onOpenURL { url in
             if let id = HeraldWidgets.itemId(from: url) {
                 model.path = [.item(id)]
+            } else if SafeLink.allowed(url) {
+                UIApplication.shared.open(url)
             } else {
                 model.requestPairing(url.absoluteString)
             }
