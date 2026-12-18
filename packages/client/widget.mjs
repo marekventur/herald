@@ -124,7 +124,7 @@ const isNum = (v, lo, hi) => typeof v === "number" && Number.isFinite(v) && v >=
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
 function colorOk(v) {
-  if (typeof v === "string") return HEX.test(v) || v in ROLE_COLORS;
+  if (typeof v === "string") return HEX.test(v) || Object.hasOwn(ROLE_COLORS, v);
   return typeof v === "object" && v !== null && HEX.test(v.light) && HEX.test(v.dark) && Object.keys(v).length === 2;
 }
 
@@ -286,7 +286,12 @@ export function validateWidget(tree) {
     if (type === "stack" && !Array.isArray(node.children)) errors.push(`${path}: a stack needs children`);
     if (type === "list" && node.rowHeight === undefined) errors.push(`${path}: a list needs rowHeight`);
     if (type === "stack" && Array.isArray(node.children)) node.children.forEach((c, i) => walk(c, `${path}.children[${i}]`, depth + 1));
-    if (type === "list" && Array.isArray(node.list)) node.list.forEach((c, i) => walk(c, `${path}.list[${i}]`, depth + 1));
+    if (type === "list") {
+      // The rows of every size: "large:list" as well as "list".
+      for (const key of ["list", ...GATES.map((g) => `${g}:list`)]) {
+        if (Array.isArray(node[key])) node[key].forEach((c, i) => walk(c, `${path}.${key}[${i}]`, depth + 1));
+      }
+    }
   };
   walk(tree, "widget", 1);
   if (count > LIMITS.nodes) errors.push(`widget: ${count} nodes, the limit is ${LIMITS.nodes}`);

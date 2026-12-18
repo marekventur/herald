@@ -107,6 +107,16 @@ describe("widget check (layout)", () => {
     assert.equal(checkWidget(pair).ok, true);
   });
 
+  test("the rows of a gated list are checked like any others", () => {
+    const list = (rows: unknown[]) => ({ list: [{ text: "a" }], rowHeight: 24, "large:list": rows });
+    assert.deepEqual(validateWidget(list([{ text: "b", privacy: true }])), []);
+    assert.match(validateWidget(list([{ text: "b", privcy: true }])).join(), /large:list\[0\]: unknown property "privcy"/);
+    const r = checkWidget(list([{ text: "b" }, { text: "c", color: "nope" }]));
+    assert.match(r.errors.join(), /large:list\[1\]: color: color must be/, "an error, not a crash");
+    assert.match(validateWidget(list(Array(40).fill({ stack: "h", children: Array(9).fill({ text: "x" }) }))).join(), /the limit is 300/);
+    assert.match(validateWidget({ text: "x", color: "constructor" }).join(), /color must be/);
+  });
+
   test("timers: what the phone can read passes, anything else is an error", () => {
     const ok = (timer: string) => validateWidget({ timer }).length === 0;
     for (const t of ["2026-12-24T18:00:00Z", new Date().toISOString(), "2026-12-24T18:00:00+01:00"]) assert.ok(ok(t), t);

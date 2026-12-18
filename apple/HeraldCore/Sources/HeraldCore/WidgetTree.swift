@@ -111,17 +111,20 @@ public enum WidgetTree {
         ISO8601DateFormatter().date(from: s.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression))
     }
 
-    /// Path data ("M0 1 L0.5 0.2 Z") as commands with 0–1 coordinates, or nil if it isn't valid.
+    /// Path data ("M0 1 L0.5 0.2 Z") as commands with 0–1 coordinates, or nil if it isn't valid. Reads every path
+    /// the checker lets through, compact ones (".5.5", "1-1") too (widget-vectors.json).
     public static func parsePath(_ d: String) -> [(String, [Double])]? {
         let arity: [Character: Int] = ["M": 2, "L": 2, "Q": 4, "C": 6, "Z": 0]
         var tokens: [String] = []
         var number = ""
         func flush() { if !number.isEmpty { tokens.append(number); number = "" } }
-        for ch in d {
-            if arity[Character(ch.uppercased())] != nil { flush(); tokens.append(ch.uppercased()) }
-            else if ch == " " || ch == "," || ch == "\n" || ch == "\t" { flush() }
-            else if ch == "-" && !number.isEmpty && number.last != "e" { flush(); number.append(ch) }
-            else if ch.isNumber || ch == "." || ch == "-" || ch == "e" { number.append(ch) }
+        for ch in d.uppercased() {
+            if arity[ch] != nil { flush(); tokens.append(String(ch)) }
+            else if ch == "," || ch.isWhitespace { flush() }
+            else if ch == "-" && !number.isEmpty && number.last != "E" { flush(); number.append(ch) }
+            // A number has one point, before any exponent: another one starts the next number.
+            else if ch == "." && (number.contains(".") || number.contains("E")) { flush(); number.append(ch) }
+            else if ch.isNumber || ch == "." || ch == "-" || ch == "E" { number.append(ch) }
             else { return nil }
         }
         flush()
