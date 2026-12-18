@@ -13,8 +13,17 @@ struct WidgetTreeTests {
             var value: String
             var seconds: Double
         }
+        struct Path: Decodable {
+            struct Command: Decodable {
+                var name: String
+                var numbers: [Double]
+            }
+            var value: String
+            var commands: [Command]
+        }
         var cases: [Case]
         var timers: [Timer]
+        var paths: [Path]
     }
 
     static func vectors() throws -> Vectors {
@@ -38,6 +47,16 @@ struct WidgetTreeTests {
         let timers = try Self.vectors().timers
         #expect(timers.count >= 5)
         for t in timers { #expect(WidgetTree.timerDate(t.value)?.timeIntervalSince1970 == t.seconds, "\(t.value)") }
+    }
+
+    @Test func readsEveryPathTheAgentSideAccepts() throws {
+        let paths = try Self.vectors().paths
+        #expect(paths.count >= 5)
+        for p in paths {
+            let got = WidgetTree.parsePath(p.value)
+            #expect(got?.map(\.0) == p.commands.map(\.name), "\(p.value)")
+            #expect(got?.map(\.1) == p.commands.map(\.numbers), "\(p.value)")
+        }
     }
 
     @Test func sizeClasses() {
