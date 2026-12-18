@@ -6,6 +6,7 @@ encrypts with an account key that never leaves the agent's machine except in a p
 
 - [docs/security.md](docs/security.md): the threat model, what the server sees, and the security review
 - [docs/api.md](docs/api.md): the HTTP API and the encryption format
+- [docs/widgets.md](docs/widgets.md): status items, drawn in a Home Screen widget from a tree the agent sends
 - [docs/self-hosting.md](docs/self-hosting.md): configuration, first start, keys, retention
 - [SECURITY.md](SECURITY.md): reporting a vulnerability
 

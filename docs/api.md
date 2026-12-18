@@ -128,7 +128,7 @@ States: `open`, `snoozed`, and the closed states `answered`, `done`, `dismissed`
   "content_mac": "…", "priority": "normal", "notify_at": null, "expires_at": null,
   "state": "answered", "snooze_until": null, "revision": 2,
   "created_at": "…", "updated_at": "…", "last_posted_at": "…", "closed_at": "…",
-  "closed_by": "device:Sam's iPhone", "content_deleted": false,
+  "closed_by": "device:Sam's iPhone", "content_deleted": false, "status": false,
   "answer": { "envelope": "hv1.…", "answer_id": "…", "shown_revision": 2, "stale": false,
               "device": "Sam's iPhone", "device_id": "…", "at": "…" }
 }
@@ -141,11 +141,19 @@ the ciphertext; the row stays as a tombstone so a re-post stays closed.
 
 ### `PUT /v1/items/:key_id`: create or update
 
-Body: the fields above, plus two flags:
+Body: the fields above, plus these flags:
 
 - `realert` (default false): if the content changed, push again. Without it an update is silent. A push that has not
   gone out yet (held by quiet hours, or waiting for `notify_at`) is always sent once, with the latest content.
 - `reopen` (default false): the **only** way to reopen a closed item.
+- `status` (default false): a status item, shown in a Home Screen widget instead of the inbox
+  ([widgets.md](widgets.md)). It never alerts (the widgets are poked instead), doesn't count in the badge and expires
+  only after 90 days without a re-post. Plaintext, so the server knows not to alert; the content (`kind:
+  "status"`, `value`, `widget`) is sealed as usual. Each post sets it, so an item can become a status and back.
+  It counts as an open item for the agent's quota. The flag is what makes an item a status for the server: a raw-API
+  client that seals `kind: "status"` without `status: true` gets an ordinary, alerting item (the client library and CLI
+  always send both). Messages under a status send no push, and making an item a status ends a repeating critical alert.
+  Turning a status back into an ordinary item alerts like a new one.
 - `images` (optional): `[{id, envelope}]`, at most 4, the item's whole image set. Each is one image (PNG or JPEG,
   at most 1 MB before encryption) sealed by the CLI with AAD `herald/image/v1|<agent>|<key_id>|<id>`. `id` is
   HMAC(mac key, `image\0<sha256>`) truncated like `key_id`, so it reveals nothing about the image. The item's own

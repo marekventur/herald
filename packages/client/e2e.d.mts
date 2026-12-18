@@ -15,7 +15,7 @@ export interface Option {
 
 export interface Content {
   key: string;
-  kind: "notice" | "todo" | "question";
+  kind: "notice" | "todo" | "question" | "status";
   title: string;
   body: string | null;
   options: Option[] | null;
@@ -28,6 +28,9 @@ export interface Content {
   due: string | null;
   expires: string | null;
   notify_at: string | null;
+  /** A status only (docs/widgets.md). */
+  value?: string | null;
+  widget?: import("./widget.mjs").WidgetNode | null;
 }
 
 export interface ContentImage {

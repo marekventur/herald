@@ -98,6 +98,8 @@ interface ItemRow {
   content_deleted_at: number | null;
   repeat_from: number | null;
   seen_at: number | null;
+  /** 1 for a status item (a widget): no alerts, not in the badge, no idle expiry. */
+  status: number;
 }
 
 interface EventRow {
@@ -174,6 +176,11 @@ const DAY = 86_400_000;
 export const RETENTION = {
   /** An open item nobody re-posted for this long is expired. */
   openWithoutRepost: 30 * DAY,
+  /**
+   * The same for a status (docs/widgets.md), longer: it may rightly sit unchanged for weeks, but one whose agent
+   * is gone must not stay on the Home Screen and in the quota for ever. A re-post, changed or not, renews it.
+   */
+  statusWithoutRepost: 90 * DAY,
   /**
    * A closed item's ciphertext is kept this long (recently done in the app), then deleted. Longer, up to
    * unackedEvents, while the agent hasn't acked an answer or message: it needs the item to check them.
@@ -586,6 +593,7 @@ export class Herald {
       closed_at: iso(row.closed_at),
       closed_by: this.closedByLabel(row.closed_by),
       content_deleted: row.content_deleted_at !== null,
+      status: row.status === 1,
       answer: row.state === "answered" ? this.lastAnswer(row.id) : null,
       messages: this.messagesJson(row),
     };
@@ -749,12 +757,12 @@ export class Herald {
           this.db
             .prepare(
               `INSERT INTO items (account_id, agent_id, key_id, envelope, preview, content_mac, priority, notify_at,
-                 expires_at, state, revision, last_posted_at, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, ?, ?, ?)`
+                 expires_at, state, revision, last_posted_at, created_at, updated_at, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, ?, ?, ?, ?)`
             )
             .run(
               agent.account_id, agent.id, keyId, input.envelope, input.preview, input.content_mac, input.priority,
-              input.notify_at, input.expires_at, now, now, now
+              input.notify_at, input.expires_at, now, now, now, input.status ? 1 : 0
             ).lastInsertRowid
         );
         const tier = TIERS[agent.tier];
@@ -765,7 +773,8 @@ export class Herald {
         this.resize(row.id);
         this.checkStored(agent, before);
         this.insertEvent(row, "posted", "agent");
-        this.enqueue(row, agent, "new");
+        // A status never alerts: the widget push (pokeWidgets) is its only signal.
+        if (!row.status) this.enqueue(row, agent, "new");
         return { status: 201, result: "created" as const, row };
       }
 
@@ -774,7 +783,7 @@ export class Herald {
         // C1: a closed item stays closed, whatever the new content says.
         return { status: 200, result: "closed" as const, row: existing };
       }
-      if (!closed && existing.content_mac === input.content_mac) {
+      if (!closed && existing.content_mac === input.content_mac && existing.status === (input.status ? 1 : 0)) {
         // Unchanged, but a re-post keeps an open item alive (30-day rule).
         this.db.prepare(`UPDATE items SET last_posted_at = ? WHERE id = ?`).run(now, existing.id);
         return { status: 200, result: "unchanged" as const, row: this.rowById(existing.id) };
@@ -788,13 +797,15 @@ export class Herald {
         .prepare(
           `UPDATE items SET envelope = ?, preview = ?, content_mac = ?, priority = ?, notify_at = ?, expires_at = ?,
              state = ?, snooze_until = ?, revision = ?, last_posted_at = ?, updated_at = ?, closed_at = ?, closed_by = ?,
-             content_deleted_at = NULL
+             content_deleted_at = NULL, status = ?, repeat_from = CASE WHEN ? THEN NULL ELSE repeat_from END
            WHERE id = ?`
         )
         .run(
           input.envelope, input.preview, input.content_mac, input.priority, input.notify_at, input.expires_at,
           state, closed ? null : existing.snooze_until, revision, now, now,
-          closed ? null : existing.closed_at, closed ? null : existing.closed_by, existing.id
+          closed ? null : existing.closed_at, closed ? null : existing.closed_by, input.status ? 1 : 0,
+          // A critical alert that was repeating stops: a status never pages.
+          input.status ? 1 : 0, existing.id
         );
       if (closed) {
         // Counted after the UPDATE above, so this item is already among the open ones.
@@ -816,7 +827,11 @@ export class Herald {
         state === "open" &&
         this.effectivePriority({ priority: existing.priority }, agent) !== "critical" &&
         this.effectivePriority({ priority: row.priority }, agent) === "critical";
-      if (closed) this.enqueue(row, agent, "reopen");
+      if (row.status) {
+        // A status never alerts (and one that just became a status drops what was queued, above).
+      } else if (closed) this.enqueue(row, agent, "reopen");
+      // It was a status, so nobody was ever alerted: to the human this is a new item.
+      else if (existing.status && state === "open") this.enqueue(row, agent, "new");
       else if (input.realert && state === "open") this.enqueue(row, agent, "realert");
       else if (escalated) this.enqueue(row, agent, "escalated");
       // Re-queued, not a new alert: a critical alert keeps its hour, and one the human has seen stays seen.
@@ -1197,7 +1212,7 @@ export class Herald {
       this.db
         .prepare(
           `SELECT COUNT(*) AS n FROM items i JOIN agents a ON a.id = i.agent_id
-            WHERE i.account_id = ? AND i.state = 'open' AND (i.notify_at IS NULL OR i.notify_at <= ?)
+            WHERE i.account_id = ? AND i.state = 'open' AND i.status = 0 AND (i.notify_at IS NULL OR i.notify_at <= ?)
               AND (? IS NULL OR i.envelope IS NULL OR substr(i.envelope, 1, 13) = 'hv1.' || ? || '.'
                    OR substr(i.envelope, 1, 13) = 'hv1.' || a.key_kid || '.')`,
         )
@@ -1533,6 +1548,8 @@ export class Herald {
     messageRowId: number | null = null,
     opts: { keepRepeat?: boolean } = {}
   ) {
+    // A status item never alerts, whatever happens to it: its widget is poked instead (pokeWidgets).
+    if (item.status) return;
     const isMessage = reason === "message";
     const base: Priority = isMessage && item.priority === "low" ? "normal" : item.priority;
     const priority = this.effectivePriority({ priority: base }, agent);
@@ -1736,7 +1753,7 @@ export class Herald {
     const due = this.db
       .prepare(
         `SELECT i.* FROM items i
-          WHERE i.state = 'open' AND i.repeat_from IS NOT NULL AND i.repeat_from <= ? AND ? < i.repeat_from + ?
+          WHERE i.state = 'open' AND i.status = 0 AND i.repeat_from IS NOT NULL AND i.repeat_from <= ? AND ? < i.repeat_from + ?
             AND NOT EXISTS (SELECT 1 FROM pushes p WHERE p.item_id = i.id AND p.sent_at IS NULL AND p.cancelled_at IS NULL)
             AND (SELECT MAX(p.sent_at) FROM pushes p WHERE p.item_id = i.id AND p.reason != 'message' AND p.sent_at >= i.repeat_from) <= ?`
       )
@@ -1768,8 +1785,11 @@ export class Herald {
     const visible = AGENT_VISIBLE.map((t) => `'${t}'`).join(",");
     const done = this.db.transaction(() => {
       const abandoned = this.db
-        .prepare(`SELECT * FROM items WHERE state IN ('open', 'snoozed') AND last_posted_at <= ?`)
-        .all(now - RETENTION.openWithoutRepost) as ItemRow[];
+        .prepare(
+          `SELECT * FROM items WHERE state IN ('open', 'snoozed')
+             AND last_posted_at <= CASE WHEN status = 1 THEN ? ELSE ? END`
+        )
+        .all(now - RETENTION.statusWithoutRepost, now - RETENTION.openWithoutRepost) as ItemRow[];
       for (const row of abandoned) this.expireItem(row, now);
 
       const contentDeleted = this.db

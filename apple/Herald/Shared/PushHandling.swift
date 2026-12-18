@@ -225,7 +225,7 @@ enum HeraldNotifications {
         switch kind {
         case .todo: actions.append(UNNotificationAction(identifier: "done", title: "Done", options: [.authenticationRequired]))
         case .notice: actions.append(UNNotificationAction(identifier: "dismiss", title: "Dismiss", options: []))
-        case .question: break
+        case .question, .status: break
         }
         actions.append(UNNotificationAction(identifier: "snooze", title: "Snooze 1 hour", options: []))
         return UNNotificationCategory(identifier: "\(categoryPrefix)\(itemId)", actions: actions, intentIdentifiers: [],

@@ -21,7 +21,7 @@ export interface PostInput {
   key: string;
   title: string;
   body?: string | null;
-  kind?: "notice" | "todo" | "question";
+  kind?: "notice" | "todo" | "question" | "status";
   options?: { id: string; label: string; recommended?: boolean }[];
   allow_text?: boolean;
   priority?: Priority;
@@ -33,6 +33,10 @@ export interface PostInput {
   due?: string | null;
   expires?: string | null;
   notify_at?: string | null;
+  /** A status only: the one number or word that matters, up to 40 characters (docs/widgets.md). */
+  value?: string | null;
+  /** A status only: the widget tree, checked before it's sealed (docs/widgets.md). */
+  widget?: import("./widget.mjs").WidgetNode | null;
 }
 
 export interface Answer {
@@ -65,7 +69,7 @@ export interface Item {
   updated_at: string;
   closed_at: string | null;
   closed_by: string | null;
-  kind?: "notice" | "todo" | "question";
+  kind?: "notice" | "todo" | "question" | "status";
   title?: string;
   body?: string | null;
   options?: { id: string; label: string; recommended?: boolean }[] | null;
@@ -74,6 +78,8 @@ export interface Item {
   group?: string | null;
   links?: { label: string; url: string }[] | null;
   due?: string | null;
+  value?: string | null;
+  widget?: import("./widget.mjs").WidgetNode | null;
   answer?: Answer | null;
   messages?: { from: "human" | "agent"; text?: string; error?: string; at: string; device?: string; seen?: boolean }[];
   content_deleted?: true;

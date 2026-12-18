@@ -13,8 +13,10 @@ struct HeraldWidgetBundle: WidgetBundle {
         // conditionally. So from iOS 26 the push-enabled widget owns the kind, and this one moves to
         // a kind of its own with no sizes (it doesn't show up anywhere).
         HeraldInboxWidget()
+        HeraldStatusWidget()
         if #available(iOS 26.0, *) {
             HeraldPushInboxWidget()
+            HeraldPushStatusWidget()
         }
     }
 }
@@ -56,8 +58,13 @@ struct HeraldPushInboxWidget: Widget {
 @available(iOS 26.0, *)
 struct HeraldWidgetPushHandler: WidgetPushHandler {
     func pushTokenDidChange(_ pushInfo: WidgetPushInfo, widgets: [WidgetInfo]) {
-        let token = widgets.isEmpty ? nil : pushInfo.token
-        Task { await HeraldWidgets.sendPushToken(token) }
+        // Both widget kinds share this handler and its token: clear it only when neither is placed, not when
+        // this call's own list is empty.
+        Task {
+            let placed = (try? await WidgetCenter.shared.currentConfigurations())
+                .map { $0.contains { [HeraldWidgets.kind, HeraldWidgets.statusKind].contains($0.kind) } } ?? !widgets.isEmpty
+            await HeraldWidgets.sendPushToken(placed ? pushInfo.token : nil)
+        }
     }
 }
 
@@ -136,13 +143,14 @@ struct InboxProvider: TimelineProvider {
             // Like the app's inbox: scheduled and snoozed items stay out until their time.
             let now = Date()
             // Items sealed with a replaced key can't be read here; the app lists them apart.
-            let all = inbox.items.filter { $0.state.isOpen && !client.decrypt($0).isOldKey }
+            // Status items have widgets of their own.
+            let all = inbox.items.filter { $0.state.isOpen && !$0.isStatus && !client.decrypt($0).isOldKey }
             let open = all.filter { (notifyDate($0) ?? now) <= now }.sorted(by: order)
             let nextDue = all.compactMap(notifyDate).filter { $0 > now }.min()
             // Like the app's inbox: closed items with an agent reply not yet read come first.
             let replies = SharedReplies.load()
             let replied = inbox.items
-                .filter { replies?.hasUnread($0) == true && !client.decrypt($0).isOldKey }
+                .filter { replies?.hasUnread($0) == true && !$0.isStatus && !client.decrypt($0).isOldKey }
                 .sorted { (ReplyTracker.latestAgentMessage($0) ?? 0) > (ReplyTracker.latestAgentMessage($1) ?? 0) }
             let top = (replied.map { row(client.decrypt($0), reply: true) } + open.map { row(client.decrypt($0)) }).prefix(3)
             return InboxEntry(date: now, snapshot: .items(count: replied.count + open.count, top: Array(top)), nextDue: nextDue)

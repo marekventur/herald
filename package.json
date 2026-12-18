@@ -10,7 +10,7 @@
     "start": "node server.js",
     "build": "echo 'nothing to build: tsx compiles at runtime'",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/test-vectors.mjs --check && node --import tsx --test test/*.test.ts",
+    "test": "node scripts/test-vectors.mjs --check && node scripts/widget-vectors.mjs --check && node --import tsx --test test/*.test.ts",
     "admin": "node --import tsx src/admin.ts",
     "backup:now": "node --import tsx scripts/backup-now.ts"
   },

@@ -228,6 +228,11 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE agents ADD COLUMN key_kid TEXT;
   `,
+  // A status item (docs/widgets.md): shown in a Home Screen widget, never alerts, not in the badge, and
+  // kept longer without a re-post. Plaintext on purpose: the server must know not to alert.
+  `
+  ALTER TABLE items ADD COLUMN status INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 /** `upTo` is for tests that need a database as an older version left it. */

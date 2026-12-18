@@ -22,6 +22,7 @@
 //   message  "herald/message/v1|<agent>|<key_id>|<sender>|<message_id>"   sender: human | agent
 
 import crypto from "node:crypto";
+import { checkWidget } from "./widget.mjs";
 
 export const ENVELOPE_RE = /^hv1\.[0-9a-f]{8}\.[A-Za-z0-9_-]{40,}$/;
 
@@ -174,7 +175,10 @@ export function contentMac(keys, content) {
 
 // ---------------------------------------------------------------- content
 
-export const KINDS = ["notice", "todo", "question"];
+export const KINDS = ["notice", "todo", "question", "status"];
+
+/** The JSON of a status widget tree, at most. */
+export const WIDGET_MAX = 100_000;
 export const PRIORITIES = ["low", "normal", "high", "critical"];
 const KEY_RE = /^[A-Za-z0-9._:@-]{1,128}$/;
 const OPTION_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
@@ -277,6 +281,22 @@ export function validateContent(key, input) {
   if (kind === "question" && !options && !allow_text) bad("a question needs options or allow_text");
   if (kind !== "question" && (options || allow_text)) bad("only a question can have options or allow_text");
 
+  // A status: a widget on the Home Screen, never an alert (docs/widgets.md).
+  const value = str(input.value, "value", 40);
+  let widget = null;
+  if (kind === "status") {
+    if (input.due !== undefined && input.due !== null) bad("a status can't have a due date");
+    if (input.images?.length) bad("a status can't have images (yet)");
+    if (input.widget !== undefined && input.widget !== null) {
+      if (JSON.stringify(input.widget).length > WIDGET_MAX) bad(`widget is over ${WIDGET_MAX / 1000} KB of JSON`);
+      const check = checkWidget(input.widget);
+      if (!check.ok) bad(`widget: ${check.errors.join("; ")}`);
+      widget = input.widget;
+    }
+  } else if (value !== null || (input.widget !== undefined && input.widget !== null)) {
+    bad("only a status can have value or widget");
+  }
+
   const priority = input.priority ?? "normal";
   if (!PRIORITIES.includes(priority)) bad(`priority must be one of ${PRIORITIES.join(", ")}`);
 
@@ -333,6 +353,7 @@ export function validateContent(key, input) {
     due: iso(input.due, "due"),
     expires: iso(input.expires, "expires"),
     notify_at: iso(input.notify_at, "notify_at"),
+    ...(kind === "status" ? { value, widget } : {}),
   };
 }
 
@@ -344,6 +365,8 @@ export function canonicalContent(c) {
   ];
   // Appended only when present, so content without images keeps its mac.
   if (c.images) fields.push(c.images.map((i) => [i.sha256, i.mime, i.alt ?? null]));
+  // Likewise only for a status.
+  if (c.kind === "status") fields.push([c.value ?? null, c.widget ?? null]);
   return JSON.stringify(fields);
 }
 
@@ -388,6 +411,7 @@ export function encryptItem(keys, agent, content, opts = {}) {
     options: content.options, allow_text: content.allow_text, private: content.private,
     group: content.group, links: content.links, due: content.due,
     images: images.length ? images.map((i) => i.meta) : null,
+    ...(content.kind === "status" ? { value: content.value ?? null, widget: content.widget ?? null } : {}),
   };
   // The first image, so the notification can show it (unless the item is private).
   const first = images.length && !content.private ? images[0].meta : null;

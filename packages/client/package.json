@@ -16,7 +16,11 @@
     "./e2e": {
       "types": "./e2e.d.mts",
       "default": "./e2e.mjs"
+    },
+    "./widget": {
+      "types": "./widget.d.mts",
+      "default": "./widget.mjs"
     }
   },
-  "files": ["index.mjs", "index.d.mts", "e2e.mjs", "e2e.d.mts", "README.md"]
+  "files": ["index.mjs", "index.d.mts", "e2e.mjs", "e2e.d.mts", "widget.mjs", "widget.d.mts", "README.md"]
 }

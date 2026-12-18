@@ -38,7 +38,7 @@ struct APIClientTests {
         {"id":12,"agent":"\(item.agent)","key_id":"\(item.key_id)","envelope":"\(item.envelope)","preview":null,
          "content_mac":"\(v.content_mac)","priority":"normal","notify_at":null,"expires_at":null,"state":"\(state)",
          "snooze_until":null,"revision":2,"created_at":"2026-12-08T08:00:00.000Z","updated_at":"2026-12-08T08:00:00.000Z",
-         "last_posted_at":"2026-12-08T08:00:00.000Z","closed_at":null,"closed_by":null,"content_deleted":false,"answer":null}
+         "last_posted_at":"2026-12-08T08:00:00.000Z","closed_at":null,"closed_by":null,"status":false,"content_deleted":false,"answer":null}
         """
     }
 
@@ -83,7 +83,7 @@ struct APIClientTests {
             {"id":13,"agent":"\(a.agent)","key_id":"\(a.key_id)","envelope":"\(envelope)","preview":null,
              "content_mac":"x","priority":"normal","notify_at":null,"expires_at":null,"state":"open",
              "snooze_until":null,"revision":1,"created_at":"2026-12-08T08:00:00.000Z","updated_at":"2026-12-08T08:00:00.000Z",
-             "last_posted_at":"2026-12-08T08:00:00.000Z","closed_at":null,"closed_by":null,"content_deleted":false,"answer":null}
+             "last_posted_at":"2026-12-08T08:00:00.000Z","closed_at":null,"closed_by":null,"status":false,"content_deleted":false,"answer":null}
             """.utf8))
         }
         let d = c.decrypt(try item(a.envelope))
@@ -102,7 +102,7 @@ struct APIClientTests {
         {"id":13,"agent":"\(a.agent)","key_id":"\(a.key_id)","envelope":"\(a.envelope)","preview":null,
          "content_mac":"x","priority":"normal","notify_at":null,"expires_at":null,"state":"open",
          "snooze_until":null,"revision":1,"created_at":"2026-12-08T08:00:00.000Z","updated_at":"2026-12-08T08:00:00.000Z",
-         "last_posted_at":"2026-12-08T08:00:00.000Z","closed_at":null,"closed_by":null,"content_deleted":false,"answer":null}
+         "last_posted_at":"2026-12-08T08:00:00.000Z","closed_at":null,"closed_by":null,"status":false,"content_deleted":false,"answer":null}
         """
         // Kid known (the inbox, a notification): one request.
         let t = FakeTransport([(200, #"{"item":\#(agentItem)}"#)])

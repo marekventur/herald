@@ -156,6 +156,8 @@ export interface ItemInput {
   expires_at: number | null;
   realert: boolean;
   reopen: boolean;
+  /** A status item: a widget, not an alert. */
+  status: boolean;
   images: { id: string; envelope: string }[];
 }
 
@@ -180,6 +182,7 @@ export function validateItemInput(input: Record<string, unknown>): ItemInput {
     expires_at: parseTime(input.expires_at, "expires_at"),
     realert: bool(input.realert, "realert"),
     reopen: bool(input.reopen, "reopen"),
+    status: bool(input.status, "status"),
     images: validateImages(input.images),
   };
 }
