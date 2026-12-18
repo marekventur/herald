@@ -155,7 +155,7 @@ struct WidgetNodeView: View {
                 }
             }
             .opacity(num("opacity") ?? 1)
-            .privacySensitive(node["privacy"]?.bool == true)
+            .modifier(HiddenWhileLocked(on: node["privacy"]?.bool == true))
             .modifier(OpenLink(url: node["open"]?.string.flatMap(URL.init(string:)), enabled: sizeClass != .small))
     }
 
@@ -210,8 +210,9 @@ struct WidgetNodeView: View {
 
     @ViewBuilder
     private var timer: some View {
-        if let s = node["timer"]?.string, let date = ISO8601DateFormatter().date(from: s) {
-            styled(Text(date, style: node["style"]?.string == "relative" ? .relative : .timer)).lineLimit(1)
+        if let date = node["timer"]?.string.flatMap(WidgetTree.timerDate) {
+            // The relative wording ("3 hr, 12 min") is the system's, so its length is only estimated by the checker.
+            styled(Text(date, style: node["style"]?.string == "relative" ? .relative : .timer)).lineLimit(1).minimumScaleFactor(0.5)
         }
     }
 
@@ -340,6 +341,17 @@ struct WidgetPathShape: Shape {
             }
         }
         return p
+    }
+}
+
+/// Hidden by iOS while the phone is locked. Set only when on: a part saying "not sensitive" must not undo it for
+/// a tree that is private as a whole.
+struct HiddenWhileLocked: ViewModifier {
+    let on: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if on { content.privacySensitive() } else { content }
     }
 }
 

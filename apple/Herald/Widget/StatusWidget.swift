@@ -29,7 +29,13 @@ struct StatusEntity: AppEntity {
 
 struct StatusQuery: EntityQuery {
     func entities(for identifiers: [StatusEntity.ID]) async throws -> [StatusEntity] {
-        await StatusProvider.statuses(fetch: false).filter { identifiers.contains($0.id) }
+        // Every id gets an answer, dismissed or gone too: for one left out, iOS may forget the choice, and the
+        // widget would show another status. `load` says what became of it.
+        var known = await StatusProvider.statuses(fetch: false, closed: true)
+        if !identifiers.allSatisfy({ id in known.contains { $0.id == id } }) {
+            known = await StatusProvider.statuses(fetch: true, closed: true)
+        }
+        return identifiers.map { id in known.first { $0.id == id } ?? StatusEntity(id: id, title: "Status", agent: "") }
     }
 
     func suggestedEntities() async throws -> [StatusEntity] {
@@ -86,8 +92,8 @@ struct StatusProvider: AppIntentTimelineProvider {
         return Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(InboxProvider.refreshInterval)))
     }
 
-    /// The account's status items, newest first, for the widget's settings.
-    static func statuses(fetch: Bool) async -> [StatusEntity] {
+    /// The account's status items, newest first, for the widget's settings. `closed`: dismissed ones too.
+    static func statuses(fetch: Bool, closed: Bool = false) async -> [StatusEntity] {
         guard let link = SetupStore.load() else { return [] }
         let client = HeraldClient(link)
         let inbox: Inbox? = fetch
@@ -95,7 +101,7 @@ struct StatusProvider: AppIntentTimelineProvider {
             : InboxCache.standard.load(for: link)?.inbox
         return (inbox?.items ?? [])
             .map(client.decrypt)
-            .filter { $0.content?.kind == .status && $0.server.state.isOpen }
+            .filter { $0.content?.kind == .status && (closed || $0.server.state.isOpen) }
             .sorted { $0.server.updatedAt > $1.server.updatedAt }
             .map { StatusEntity(id: String($0.id), title: $0.content?.title ?? "Status", agent: $0.server.agent) }
     }
@@ -120,7 +126,7 @@ struct StatusProvider: AppIntentTimelineProvider {
             return StatusEntry(date: now, content: .message(title: "Status", text: id == nil ? "No status yet" : "This status is gone"))
         }
         guard item.server.state.isOpen else {
-            return StatusEntry(date: now, content: .message(title: content.title, text: "Dismissed"))
+            return StatusEntry(date: now, content: .message(title: content.isPrivate ? "Private item" : content.title, text: "Dismissed"))
         }
         let tap = content.links?.first.flatMap { URL(string: $0.url) }
         return StatusEntry(date: now, content: .status(title: content.title, value: content.value, widget: content.widget,
@@ -199,11 +205,10 @@ struct StatusWidgetView: View {
                 switch family {
                 case .accessoryInline:
                     Text(verbatim: value.map { "\(title): \($0)" } ?? title)
-                        .privacySensitive(isPrivate)
                 case .accessoryRectangular:
                     VStack(alignment: .leading, spacing: 1) {
                         Text(title).font(.headline).lineLimit(1).widgetAccentable()
-                        if let value { Text(value).font(.title3.weight(.semibold)).lineLimit(1).privacySensitive(isPrivate) }
+                        if let value { Text(value).font(.title3.weight(.semibold)).lineLimit(1) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 default:
@@ -211,10 +216,10 @@ struct StatusWidgetView: View {
                         WidgetNodeView(node: tree, sizeClass: sizeClass, isRoot: true)
                     } else {
                         fallback(title: title, value: value, note: nil)
-                            .privacySensitive(isPrivate)
                     }
                 }
             }
+            .modifier(HiddenWhileLocked(on: isPrivate))
             .widgetURL(link)
         }
     }

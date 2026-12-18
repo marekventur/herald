@@ -110,6 +110,23 @@ describe("status items", () => {
     assert.equal(alerts().length, 1, "no repeats");
   });
 
+  test("a status turned back into an ordinary item alerts like a new one, once", async () => {
+    const { agent } = await h.setup({ agent: "ci" });
+    await h.post(agent, "deploy", { kind: "status", title: "Deploy", value: "running" });
+    await h.herald.tick();
+    await h.herald.flush();
+    assert.equal(alerts().length, 0);
+    const question = { kind: "question", title: "Deploy now?", options: [{ id: "y", label: "Yes" }, { id: "n", label: "No" }] };
+    assert.equal((await h.post(agent, "deploy", question)).body.item.status, false);
+    await h.herald.tick();
+    await h.herald.flush();
+    assert.equal(alerts().length, 1);
+    await h.post(agent, "deploy", { ...question, title: "Deploy it now?" });
+    await h.herald.tick();
+    await h.herald.flush();
+    assert.equal(alerts().length, 1, "later updates are silent, as for any item");
+  });
+
   test("the server rejects a non-boolean status", async () => {
     const { agent } = await h.setup({ agent: "shop" });
     const content = e2e.validateContent("k", { title: "x" });

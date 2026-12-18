@@ -107,6 +107,23 @@ describe("widget check (layout)", () => {
     assert.equal(checkWidget(pair).ok, true);
   });
 
+  test("timers: what the phone can read passes, anything else is an error", () => {
+    const ok = (timer: string) => validateWidget({ timer }).length === 0;
+    for (const t of ["2026-12-24T18:00:00Z", new Date().toISOString(), "2026-12-24T18:00:00+01:00"]) assert.ok(ok(t), t);
+    for (const t of ["2026-12-24", "2026-12-24T18:00Z", "2026-12-24T18:00:00", "2026-02-30T18:00:00Z", "2026-13-01T18:00:00Z", "2026-12-24T24:00:00Z", "24 Dec 2026", ""]) {
+      assert.ok(!ok(t), t);
+    }
+  });
+
+  test("a timer of either style fits beside an icon in a row", () => {
+    for (const style of ["timer", "relative"]) {
+      const r = checkWidget({ stack: "h", children: [{ icon: "clock", size: 13 }, { timer: "2026-12-24T18:00:00Z", style, size: 12 }] });
+      assert.deepEqual(r.errors, [], style);
+    }
+    const tight = checkWidget({ stack: "h", children: [{ icon: "clock" }, { timer: "2026-12-24T18:00:00Z", style: "relative", size: 30 }] });
+    assert.match(tight.errors.join("\n"), /doesn't fit/, "but one that really is too wide is still refused");
+  });
+
   test("a tree that hides its root in a class warns; the widget falls back to title and value there", () => {
     const r = checkWidget({ text: "Wide only", show: ["wide", "large"] });
     assert.equal(r.ok, true);

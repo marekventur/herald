@@ -9,7 +9,12 @@ struct WidgetTreeTests {
             var tree: JSONValue
             var resolved: [String: JSONValue]
         }
+        struct Timer: Decodable {
+            var value: String
+            var seconds: Double
+        }
         var cases: [Case]
+        var timers: [Timer]
     }
 
     static func vectors() throws -> Vectors {
@@ -27,6 +32,12 @@ struct WidgetTreeTests {
                 #expect(got == expected, "\(cls.rawValue): \(c.tree)")
             }
         }
+    }
+
+    @Test func readsEveryTimerTheAgentSideAccepts() throws {
+        let timers = try Self.vectors().timers
+        #expect(timers.count >= 5)
+        for t in timers { #expect(WidgetTree.timerDate(t.value)?.timeIntervalSince1970 == t.seconds, "\(t.value)") }
     }
 
     @Test func sizeClasses() {

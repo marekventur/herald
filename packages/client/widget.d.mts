@@ -28,6 +28,8 @@ export interface WidgetCheck {
 export function checkWidget(tree: WidgetNode, opts?: { classes?: SizeClass[] }): WidgetCheck;
 /** A picture of one class, from the same layout. */
 export function widgetSvg(tree: WidgetNode, cls: SizeClass, opts?: { dark?: boolean; room?: [number, number] }): string;
+/** A timer's time in ms, or null if the phone couldn't read it. */
+export function timerTime(v: unknown): number | null;
 export function parsePath(d: string): (string | number)[][] | null;
 export function textWidth(s: string, size: number, weight?: string, mono?: boolean): number;
 export function contrast(a: string, b: string): number;

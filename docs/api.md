@@ -153,6 +153,7 @@ Body: the fields above, plus these flags:
   It counts as an open item for the agent's quota. The flag is what makes an item a status for the server: a raw-API
   client that seals `kind: "status"` without `status: true` gets an ordinary, alerting item (the client library and CLI
   always send both). Messages under a status send no push, and making an item a status ends a repeating critical alert.
+  Turning a status back into an ordinary item alerts like a new one.
 - `images` (optional): `[{id, envelope}]`, at most 4, the item's whole image set. Each is one image (PNG or JPEG,
   at most 1 MB before encryption) sealed by the CLI with AAD `herald/image/v1|<agent>|<key_id>|<id>`. `id` is
   HMAC(mac key, `image\0<sha256>`) truncated like `key_id`, so it reveals nothing about the image. The item's own

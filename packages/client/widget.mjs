@@ -201,6 +201,18 @@ function checkValue(type, prop, v) {
   return null;
 }
 
+/** A timer's time in ms (whole seconds), or null. Only what the phone can read too: date, time and zone. */
+export function timerTime(v) {
+  const m = typeof v === "string" && /^(\d{4})-(\d\d)-(\d\d)T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-](0\d|1[0-4]):[0-5]\d)$/.exec(v);
+  if (!m) return null;
+  const day = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  if (day.getUTCMonth() !== +m[2] - 1 || day.getUTCDate() !== +m[3]) return null; // 30 February
+  return Date.parse(v.replace(/\.\d+/, ""));
+}
+
+/** What a timer's width is measured with: about as long as it gets. */
+const timerSample = (node) => (node.style === "relative" ? "23 hr, 59 min" : "12:34:56");
+
 function checkTypeValue(type, v) {
   switch (type) {
     case "stack":
@@ -208,7 +220,7 @@ function checkTypeValue(type, v) {
     case "text":
       return typeof v === "string" && v.length <= 500 ? null : "text must be a string (up to 500 characters)";
     case "timer":
-      return typeof v === "string" && !Number.isNaN(Date.parse(v)) ? null : "timer must be an ISO-8601 time";
+      return timerTime(v) !== null ? null : "timer must be an ISO-8601 date and time with a zone, like 2026-12-24T18:00:00Z";
     case "icon":
       return ICONS.includes(v) ? null : `unknown icon "${v}" (docs/widgets.md lists them)`;
     case "spacer":
@@ -471,8 +483,7 @@ function layInner(node, type, w, h, ctx, at) {
     case "text":
       return layText(node, node.text, w, ctx, at);
     case "timer": {
-      const sample = node.style === "relative" ? "in 12 hours" : "12:34:56";
-      return layText({ ...node, lines: 1 }, sample, w, ctx, at);
+      return layText({ ...node, lines: 1 }, timerSample(node), w, ctx, at);
     }
     case "icon": {
       const s = node.size ?? 17;
@@ -548,7 +559,7 @@ function layLinear(node, axis, w, h, ctx, at) {
   }
   if (texts.length) {
     // Water-filling: the shortest texts take what they need, the rest share the remainder equally.
-    const want = texts.map((i) => ({ i, ideal: textWidth(children[i].text ?? "12:34:56", children[i].size ?? 15, children[i].weight, children[i].mono) }));
+    const want = texts.map((i) => ({ i, ideal: textWidth(children[i].text ?? timerSample(children[i]), children[i].size ?? 15, children[i].weight, children[i].mono) }));
     want.sort((a, b) => a.ideal - b.ideal);
     const minFlex = children.reduce((s, c) => s + (flexible(c, axis) ? minAlongIn(c, axis, cross) : 0), 0);
     let left = Math.max(0, main - used - minFlex);

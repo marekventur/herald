@@ -105,6 +105,12 @@ public enum WidgetTree {
         return types.count == 1 ? types[0] : nil
     }
 
+    /// A timer's time: ISO-8601 with a zone, with or without fractions of a second (dropped). Reads every value
+    /// the checker lets through (widget-vectors.json).
+    public static func timerDate(_ s: String) -> Date? {
+        ISO8601DateFormatter().date(from: s.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression))
+    }
+
     /// Path data ("M0 1 L0.5 0.2 Z") as commands with 0–1 coordinates, or nil if it isn't valid.
     public static func parsePath(_ d: String) -> [(String, [Double])]? {
         let arity: [Character: Int] = ["M": 2, "L": 2, "Q": 4, "C": 6, "Z": 0]

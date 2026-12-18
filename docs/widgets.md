@@ -24,7 +24,7 @@ The same as for any item: ciphertext, plus a plaintext `status: true` on the pos
 to treat the item as a status: no alert push (the widgets are still poked), not counted in the app's badge,
 and it expires only after 90 days without a re-post (30 for other items). A re-post renews it, changed or not, so an
 agent that keeps a status quiet for weeks re-posts it now and then. It counts as an open item for the agent's quota.
-Messages under a status send no push either. Everything about the widget is inside the envelope.
+Messages under a status send no push either. A status posted again as another kind alerts like a new item. Everything about the widget is inside the envelope.
 
 ## Status content
 
@@ -72,7 +72,7 @@ an error, so typos are caught by `herald widget check`.
 |---|---|---|
 | Stack | `"stack": "v" \| "h" \| "z"` | `children` (nodes), `spacing` (default 6), `align`: `start` `center` `end` (across the stack; for `z` also `top-start` `top-end` `bottom-start` `bottom-end`) |
 | Text | `"text": "£148"` | `size` (11–64, default 15), `weight`: `regular` `medium` `semibold` `bold`, `color`, `lines` (1–6, default 1), `minScale` (0.5–1: may shrink to fit), `align`: `start` `center` `end`, `mono` (digits of equal width) |
-| Live time | `"timer": "2026-12-24T18:00:00Z"` | `style`: `timer` (counts down to the time, then up from it: `1:04:09`) or `relative` (`in 3 hours`, `5 min ago`); `size`, `weight`, `color`, `align`. It keeps moving between posts. |
+| Live time | `"timer": "2026-12-24T18:00:00Z"` | `style`: `timer` (counts down to the time, then up from it: `1:04:09`) or `relative` (how far away it is, before or after, in the phone's words: `3 hr, 12 min`); `size`, `weight`, `color`, `align`. It keeps moving between posts. The time needs a date, a time with seconds, and a zone; JavaScript's `toISOString()` is fine. |
 | Icon | `"icon": "heart"` | `size` (default 17), `color`. Names below. |
 | Spacer | `"spacer": true` or a minimum length | Takes the slack along its stack. |
 | Divider | `"divider": true` | `color` |
@@ -85,7 +85,7 @@ an error, so typos are caught by `herald widget check`.
 
 **Properties on every node:** `show`, `padding` (a number, or `{"h": 8, "v": 4}`), `background` (colour),
 `radius`, `width`, `height`, `fill` (`width`, `height` or `both`: take all the room along that axis),
-`opacity` (0–1), `privacy` (true: hidden while the phone is locked: money, health, names), `open` (an
+`opacity` (0–1), `privacy` (true: hidden while the phone is locked: money, health, names; the item's own `private` hides the whole widget), `open` (an
 `https:` link a tap opens; on iPhone only the whole `small` widget can be tapped, so `open` on parts works
 from `wide` up).
 

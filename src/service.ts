@@ -830,6 +830,8 @@ export class Herald {
       if (row.status) {
         // A status never alerts (and one that just became a status drops what was queued, above).
       } else if (closed) this.enqueue(row, agent, "reopen");
+      // It was a status, so nobody was ever alerted: to the human this is a new item.
+      else if (existing.status && state === "open") this.enqueue(row, agent, "new");
       else if (input.realert && state === "open") this.enqueue(row, agent, "realert");
       else if (escalated) this.enqueue(row, agent, "escalated");
       // Re-queued, not a new alert: a critical alert keeps its hour, and one the human has seen stays seen.
