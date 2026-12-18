@@ -5,8 +5,7 @@ import UIKit
 import WidgetKit
 
 // Draws a resolved widget tree (docs/widgets.md) with SwiftUI. The tree was checked on the agent's side
-// (packages/client/widget.mjs), so this draws what it gets and skips what it doesn't know: an older app must
-// not fail on a node a newer agent sends.
+// (packages/client/widget.mjs), so this draws what it gets.
 
 enum WidgetStyle {
     /// A colour: "#RRGGBB", {light, dark} or a role.

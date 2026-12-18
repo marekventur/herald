@@ -228,15 +228,10 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE agents ADD COLUMN key_kid TEXT;
   `,
-  // A status item (docs/widgets.md): shown in a Home Screen widget, never alerts, not in the badge, and not
-  // expired for going without a re-post. Plaintext on purpose: the server must know not to alert.
+  // A status item (docs/widgets.md): shown in a Home Screen widget, never alerts, not in the badge, and
+  // kept longer without a re-post. Plaintext on purpose: the server must know not to alert.
   `
   ALTER TABLE items ADD COLUMN status INTEGER NOT NULL DEFAULT 0;
-  `,
-  // What a device's app can show, comma-separated ("status"). An app build that predates a feature sends
-  // nothing, so the server can refuse what it would choke on.
-  `
-  ALTER TABLE devices ADD COLUMN features TEXT;
   `,
 ];
 

@@ -57,14 +57,12 @@ public struct ServerItem: Codable, Equatable, Identifiable, Sendable {
     public var messages: [ServerMessage]?
     /// The version of this item as the inbox sync gave it (nil from anything else).
     public var etag: String?
-    /// A status item: shown in a widget, not in the inbox (nil from older servers).
-    public var status: Bool?
-
-    /// For the inbox: a status lives in its widget.
-    public var isStatus: Bool { status == true }
+    /// A status item: shown in a widget, not in the inbox.
+    public var isStatus: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, agent, envelope, preview, priority, state, revision, answer, messages, etag, status
+        case id, agent, envelope, preview, priority, state, revision, answer, messages, etag
+        case isStatus = "status"
         case keyId = "key_id"
         case contentMac = "content_mac"
         case notifyAt = "notify_at"
@@ -250,13 +248,8 @@ public struct HeraldClient: Sendable {
     }
 
     /// `widgetToken`: the WidgetKit push token in hex, or "" for none (no widgets placed).
-    /// What this build can show, for the server (devices.features): it refuses what an older build would choke on.
-    public static let features = ["status"]
-
     public func updateDevice(pushToken: String? = nil, pushEnvironment: PushEnvironment? = nil, timeZone: String? = nil, appVersion: String? = nil, name: String? = nil, widgetToken: String? = nil) async throws -> DeviceInfo {
         var body: [String: String] = [:]
-        // Each time the app reports its version, it says what it can show too.
-        if appVersion != nil { body["features"] = Self.features.joined(separator: ",") }
         if let pushToken { body["push_token"] = pushToken }
         if let widgetToken { body["widget_token"] = widgetToken }
         if let pushEnvironment { body["push_env"] = pushEnvironment.rawValue }

@@ -14,7 +14,7 @@ private func item(_ id: Int, state: String, agent: [Int] = [], human: [Int] = []
     {"id":\(id),"agent":"hos","key_id":"k\(id)","envelope":null,"preview":null,"content_mac":null,"priority":"normal",
      "notify_at":null,"expires_at":null,"state":"\(state)","snooze_until":null,"revision":1,
      "created_at":"2026-12-09T09:00:00.000Z","updated_at":"2026-12-09T10:00:00.000Z","closed_at":\(closed),"closed_by":null,
-     "content_deleted":\(contentDeleted),"answer":null,"messages":[\(messages.joined(separator: ","))]}
+     "status":false,"content_deleted":\(contentDeleted),"answer":null,"messages":[\(messages.joined(separator: ","))]}
     """
     return try JSONDecoder().decode(ServerItem.self, from: Data(json.utf8))
 }
@@ -141,7 +141,7 @@ struct ReplyTrackerTests {
         {"id":7,"agent":"hos","key_id":"k7","envelope":null,"preview":null,"content_mac":null,"priority":"normal",
          "notify_at":null,"expires_at":null,"state":"done","snooze_until":null,"revision":1,
          "created_at":"2026-12-09T09:00:00.000Z","updated_at":"2026-12-09T10:00:00.000Z",
-         "closed_at":"2026-12-09T10:05:00.000Z","closed_by":null,"content_deleted":false,"answer":null,
+         "closed_at":"2026-12-09T10:05:00.000Z","closed_by":null,"status":false,"content_deleted":false,"answer":null,
          "messages":[{"id":1,"message_id":"msg-1-xx","sender":"agent","envelope":"x","at":"yesterday"},
                      {"id":2,"message_id":"msg-2-xx","sender":"agent","envelope":"x","at":"tomorrow"}]}
         """
@@ -169,7 +169,7 @@ struct ReplyTrackerTests {
         {"id":8,"agent":"hos","key_id":"k8","envelope":null,"preview":null,"content_mac":null,"priority":"normal",
          "notify_at":null,"expires_at":null,"state":"done","snooze_until":null,"revision":1,
          "created_at":"2026-12-09T09:00:00.000Z","updated_at":"2026-12-09T10:00:00.000Z",
-         "closed_at":null,"closed_by":null,"content_deleted":false,"answer":null,
+         "closed_at":null,"closed_by":null,"status":false,"content_deleted":false,"answer":null,
          "messages":[{"id":3,"message_id":"msg-3-xx","sender":"agent","envelope":"x","at":"soon"}]}
         """
         let bad = try JSONDecoder().decode(ServerItem.self, from: Data(json.utf8))

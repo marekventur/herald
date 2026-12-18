@@ -35,8 +35,7 @@ export interface Harness {
   setup(opts?: { agent?: string; readAll?: boolean; pushToken?: boolean }): Promise<{ agent: Agent; device: Phone; pushToken: string }>;
   /** Agents default to the extended tier here; quota tests ask for standard. */
   addAgent(name: string, readAll?: boolean, tier?: "standard" | "extended"): Promise<Agent>;
-  /** `features`: what its app says it can show; a current app's by default. */
-  addPhone(opts?: { pushToken?: boolean; features?: string | null }): Promise<Phone>;
+  addPhone(opts?: { pushToken?: boolean }): Promise<Phone>;
   keyId(agent: string, key: string): string;
   /** What `herald post` does: validate, encrypt, PUT. */
   post(agent: Agent, key: string, input: Record<string, unknown>, flags?: { realert?: boolean; reopen?: boolean }): Promise<{ status: number; body: any }>;
@@ -114,7 +113,6 @@ export async function harness(): Promise<Harness> {
       const pushToken = (++n).toString(16).padStart(64, "0");
       const me = await req("PATCH", "/v1/devices/me", token, {
         tz: "Europe/London",
-        features: opts.features === undefined ? "status" : opts.features,
         ...(opts.pushToken === false ? {} : { push_token: pushToken, push_env: "sandbox" }),
       });
       if (me.status !== 200) throw new Error(JSON.stringify(me.body));

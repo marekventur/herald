@@ -70,7 +70,6 @@ export interface DeviceRow {
   widget_token: string | null;
   tz: string | null;
   app_version: string | null;
-  features: string | null;
   created_at: number;
   activated_at: number | null;
   last_seen_at: number | null;
@@ -752,8 +751,6 @@ export class Herald {
     const out = this.db.transaction(() => {
       const before = this.storedBytes(agent.id);
       const existing = this.itemRow(agent.id, keyId);
-      // Only for a new status: an existing one is already on every device, and must stay renewable by re-posts.
-      if (input.status && existing?.status !== 1) this.checkStatusSupported(agent.account_id);
 
       if (!existing) {
         const id = Number(
@@ -850,26 +847,6 @@ export class Herald {
         ? `${agent.name} has its own key (kid ${agent.key_kid}) but this was sealed with kid ${kid}: its items will have other key ids`
         : undefined;
     return { status: out.status, result: out.result, item: this.itemJson(out.row, agent.name), ...(warning ? { warning } : {}) };
-  }
-
-  /**
-   * An app build from before status items can't decode their content: it would show them as items it can't
-   * decrypt. So a status is refused while any active device hasn't said it can show one (devices.features).
-   */
-  private checkStatusSupported(accountId: number) {
-    const old = this.db
-      .prepare(
-        `SELECT name FROM devices WHERE account_id = ? AND status = 'active'
-           AND (features IS NULL OR instr(',' || features || ',', ',status,') = 0)`
-      )
-      .all(accountId) as { name: string }[];
-    if (old.length) {
-      throw new HttpError(
-        409,
-        "status_unsupported",
-        `status items need a newer Herald app on ${old.map((d) => d.name).join(", ")}: update it (and open it once), then post again`
-      );
-    }
   }
 
   /** Each post carries the item's whole image set; images it no longer lists are dropped. */
@@ -1157,13 +1134,6 @@ export class Herald {
       sets.push("app_version = ?");
       params.push(String(input.app_version).slice(0, 40));
     }
-    if (input.features !== undefined) {
-      if (input.features !== null && (typeof input.features !== "string" || !/^[a-z0-9_,-]{0,200}$/.test(input.features))) {
-        throw new HttpError(400, "invalid", "features must be comma-separated names");
-      }
-      sets.push("features = ?");
-      params.push(input.features || null);
-    }
     if (input.name !== undefined && typeof input.name === "string" && input.name.trim()) {
       sets.push("name = ?");
       params.push(input.name.trim().slice(0, 60));
@@ -1188,7 +1158,6 @@ export class Herald {
       widgets: d.widget_token !== null,
       tz: d.tz,
       app_version: d.app_version,
-      features: d.features ? d.features.split(",") : [],
       created_at: iso(d.created_at),
       activated_at: iso(d.activated_at),
       last_seen_at: iso(d.last_seen_at),

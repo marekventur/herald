@@ -627,10 +627,6 @@ test("herald status posts a widget after checking it; herald widget check draws 
   assert.equal(failed.code, 2);
   assert.match(failed.stdout, /small: widget: text .* doesn't fit/);
 
-  const tooOld = await run(["status", "sales", "--title", "Sales"]);
-  assert.equal(tooOld.code, 5, "the phone hasn't said it can show statuses");
-  assert.match(tooOld.stderr, /newer Herald app/);
-  assert.equal((await phone.call("PATCH", "/v1/devices/me", { features: "status" })).status, 200);
   const refused = await run(["status", "sales", "--title", "Sales", "--widget", bad]);
   assert.equal(refused.code, 2);
   assert.match(refused.stderr, /doesn't pass its check:\n  small:/);

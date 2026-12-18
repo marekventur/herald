@@ -150,14 +150,9 @@ Body: the fields above, plus these flags:
   ([widgets.md](widgets.md)). It never alerts (the widgets are poked instead), doesn't count in the badge and expires
   only after 90 days without a re-post. Plaintext, so the server knows not to alert; the content (`kind:
   "status"`, `value`, `widget`) is sealed as usual. Each post sets it, so an item can become a status and back.
-  A status counts as an open item for the agent's quota. It is refused with 409 `status_unsupported` while any active
-  device's app hasn't reported `features` containing `status` (`PATCH /v1/devices/me`, sent with `app_version`): an
-  older build would show it as an item it can't decrypt. Treat that 409 as "retry later": one device not yet updated
-  holds up every status. The check is made at post time only, so a device added later on an old build still gets the
-  statuses already there. Only a new status is checked: re-posting one that exists always works. The flag is what makes
-  an item a status for the server: a raw-API client that seals `kind: "status"` without `status: true` gets an
-  ordinary, alerting item (the client library and CLI always send both). A status expires after 90 days without a re-post instead of 30, messages under it send no
-  push, and making an item a status ends a repeating critical alert.
+  It counts as an open item for the agent's quota. The flag is what makes an item a status for the server: a raw-API
+  client that seals `kind: "status"` without `status: true` gets an ordinary, alerting item (the client library and CLI
+  always send both). Messages under a status send no push, and making an item a status ends a repeating critical alert.
 - `images` (optional): `[{id, envelope}]`, at most 4, the item's whole image set. Each is one image (PNG or JPEG,
   at most 1 MB before encryption) sealed by the CLI with AAD `herald/image/v1|<agent>|<key_id>|<id>`. `id` is
   HMAC(mac key, `image\0<sha256>`) truncated like `key_id`, so it reveals nothing about the image. The item's own
@@ -304,7 +299,7 @@ add` prints. No device registration endpoint is open to the internet.
 | | |
 |---|---|
 | `GET /v1/devices/me` | `{device, account: {name, key_fingerprint, url}}`. The app compares `key_fingerprint` with its own key's. The first authenticated request activates a pending device. |
-| `PATCH /v1/devices/me` | `{push_token, push_env: sandbox\|production, widget_token, tz, app_version, features, name}`. `features` is what the app can show, comma-separated (`status`). A `tz` update moves the account's time zone when `tz_follows_device` is on. `widget_token` is the WidgetKit push token (hex; `""` or `null` clears it): whenever the account's items change, at most once a minute, the server sends it a content-free widget push (`{"aps": {"content-changed": true}}`) so the widget fetches again. |
+| `PATCH /v1/devices/me` | `{push_token, push_env: sandbox\|production, widget_token, tz, app_version, name}`. A `tz` update moves the account's time zone when `tz_follows_device` is on. `widget_token` is the WidgetKit push token (hex; `""` or `null` clears it): whenever the account's items change, at most once a minute, the server sends it a content-free widget push (`{"aps": {"content-changed": true}}`) so the widget fetches again. |
 | `GET /v1/inbox` | `{items, badge, key_fingerprint, server_time}`: open and snoozed items plus anything closed in the last 7 days. Items come without `preview` (`GET /v1/inbox/:id` has it). Gzipped if the request accepts it. |
 | `POST /v1/inbox/sync` | `{known: {"<id>": "<etag>"}}` → `{items, gone, badge, key_fingerprint, server_time}`: the same list as `GET /v1/inbox`, as a difference from what the device has. `items` holds the new and changed ones, each with an `etag` to send next time; `gone` the known ids no longer listed (deleted, or closed too long ago). With nothing known, everything. Changes nothing, so it is safe to retry. |
 | `GET /v1/inbox/:id` | the item plus `history` |
