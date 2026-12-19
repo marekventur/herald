@@ -1,8 +1,8 @@
 name: Deploy to vps3
 
 # Every push to main deploys the server to production (herald.computerthings.uk).
-# Same shape as default-app: verify, then deploy.sh with the SSH_PRIVATE_KEY
-# secret (a restricted key in vps3 root's authorized_keys).
+# Same shape as default-app: verify, then deploy.sh with the APP_DEPLOY_KEY
+# secret, which can only upload and release this app (app-deploy in vps-setup).
 
 on:
   push:
@@ -17,6 +17,9 @@ on:
 concurrency:
   group: deploy
   cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
   deploy:
@@ -33,13 +36,13 @@ jobs:
 
       - name: Deploy
         env:
-          SSH_PRIVATE_KEY_CONTENT: ${{ secrets.SSH_PRIVATE_KEY }}
+          APP_DEPLOY_KEY: ${{ secrets.APP_DEPLOY_KEY }}
         run: |
-          if [[ -z "$SSH_PRIVATE_KEY_CONTENT" ]]; then
-            echo "ERROR: SSH_PRIVATE_KEY secret is not set"
+          if [[ -z "$APP_DEPLOY_KEY" ]]; then
+            echo "ERROR: APP_DEPLOY_KEY secret is not set"
             exit 1
           fi
           key_file="$RUNNER_TEMP/deploy-key"
-          printf '%s\n' "$SSH_PRIVATE_KEY_CONTENT" > "$key_file"
+          printf '%s\n' "$APP_DEPLOY_KEY" > "$key_file"
           chmod 600 "$key_file"
           ./deploy.sh "$key_file"   # runs verify.sh (npm ci, typecheck, tests) first

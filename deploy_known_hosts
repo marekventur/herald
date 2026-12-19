@@ -1,0 +1,2 @@
+# vps3's SSH host key, pinned for deploy.sh. Public, not a secret.
+vps3.marekventur.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDpRVUwTMxXFflCj9DEvRqxz9TutF2JkwZVNxqMoc6cI
