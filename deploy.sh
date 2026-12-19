@@ -53,9 +53,19 @@ SSH_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes)
 SSH_OPTS+=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=${DEPLOY_KNOWN_HOSTS_FILE:-$SCRIPT_DIR/deploy_known_hosts}")
 SSH_OPTS+=(-p "${DEPLOY_PORT:-22}")
 
-# The deploy key is restricted on the server to `app-deploy $NAME` (vps-setup,
-# app-deploy/). It can upload into this app's staging directory, which is what
-# "/" means below, and ask for a release. Nothing here runs as root there.
+# Only a key that the server limits to `app-deploy $NAME` (vps-setup, app-deploy/)
+# may be used here. Ask first, and go on only if app-deploy itself answers, for
+# this app: with an ordinary login the upload below would go to the real server.
+reply="$(ssh "${SSH_OPTS[@]}" "$VPS_HOST" app-deploy-whoami)" || true
+if [[ "$reply" != "app-deploy $NAME" ]]; then
+  echo "ERROR: $VPS_HOST did not answer as app-deploy for $NAME, so nothing was uploaded."
+  echo "       Use this app's own deploy key, not a normal login key."
+  exit 1
+fi
+
+# The destination stands for this app's staging directory. It does not exist on
+# any server, so even without the check above, rsync would only fail there.
+# Never make it "/" or a real path: --delete would empty it.
 echo "=== Uploading $NAME ==="
 rsync -rlptz --delete \
   -e "ssh ${SSH_OPTS[*]}" \
@@ -69,7 +79,7 @@ rsync -rlptz --delete \
   --exclude /apple \
   --exclude "*.p8" \
   --exclude "*.token" \
-  . "$VPS_HOST:/"
+  . "$VPS_HOST:/app-deploy/$NAME/"
 
 echo "=== Releasing $NAME ==="
 ssh "${SSH_OPTS[@]}" "$VPS_HOST" release
