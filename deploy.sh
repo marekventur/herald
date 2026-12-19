@@ -1,48 +1,86 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Deploy the server to vps3: verify, rsync to /var/www/<NAME>, run post_deploy.sh
-# there. Same shape as default-app and Before the Board.
-#
-# Usage: ./deploy.sh [path-to-ssh-private-key]   (or SSH_PRIVATE_KEY env)
-#
-# .github/workflows/deploy.yml runs this on every push to main, with the
-# SSH_PRIVATE_KEY Actions secret (a restricted key in root's authorized_keys).
+# Deploy to VPS: upload this repo, then ask the server to build and release it.
+# Usage: ./deploy.sh [path-to-ssh-private-key]
+#   Or set SSH_PRIVATE_KEY (or DEPLOY_SSH_KEY) with the key path.
+# Called by GitHub Action; key is typically passed as secret.
 
-cd "$(dirname "${BASH_SOURCE[0]}")"
+CONFIG_FILE="app.config"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+echo "=== Verify before deploy ==="
 ./verify.sh
 
+if [[ ! -f "$CONFIG_FILE" ]]; then
+  echo "ERROR: $CONFIG_FILE not found in $SCRIPT_DIR"
+  exit 1
+fi
+
+# Remember any env-provided override before sourcing, since the file would
+# otherwise clobber it.
+VPS_HOST_OVERRIDE="${VPS_HOST:-}"
+
 # shellcheck source=/dev/null
-source app.config
-[[ -n "${NAME:-}" ]] || { echo "ERROR: NAME not set in app.config"; exit 1; }
+source "$CONFIG_FILE"
 
-SSH_KEY="${1:-${SSH_PRIVATE_KEY:-}}"
-[[ -n "$SSH_KEY" && -f "$SSH_KEY" ]] || { echo "ERROR: SSH key missing (arg 1 or SSH_PRIVATE_KEY)"; exit 1; }
-SSH_OPTS=(-i "$SSH_KEY" -o StrictHostKeyChecking=accept-new)
-DEST="root@$VPS_HOST:/var/www/$NAME"
+if [[ -z "${NAME:-}" ]]; then
+  echo "ERROR: NAME not found in $CONFIG_FILE"
+  exit 1
+fi
 
-echo "=== Deploying to $DEST ==="
-# data/ (the live DB) and .env* live only on the server and must survive
-# --delete. Key files (.p8, the GCS service-account JSON) belong in /etc/herald,
-# outside this directory, so no rsync can touch them; *.p8 is excluded anyway as
-# a second line of defence. apple/ is the iOS app, not the server.
-# --chown: otherwise every file keeps the CI runner's uid (1001), which is no
-# user on vps3 today but would be the next one created.
-rsync -avz --delete --chown=root:root \
+# Target host comes from app.config so a project can be pointed at the dev box
+# without editing this script; an env var wins, for one-off deploys.
+VPS_HOST="root@${VPS_HOST_OVERRIDE:-${VPS_HOST:-vps3.marekventur.com}}"
+echo "=== Target: $VPS_HOST ==="
+
+# SSH key: first argument, or env SSH_PRIVATE_KEY, or DEPLOY_SSH_KEY
+SSH_KEY="${1:-${SSH_PRIVATE_KEY:-${DEPLOY_SSH_KEY:-}}}"
+if [[ -z "$SSH_KEY" ]]; then
+  echo "ERROR: Pass SSH private key path as first argument or set SSH_PRIVATE_KEY / DEPLOY_SSH_KEY"
+  exit 1
+fi
+if [[ ! -f "$SSH_KEY" ]]; then
+  echo "ERROR: SSH key file not found: $SSH_KEY"
+  exit 1
+fi
+
+SSH_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes)
+# The server's host key is pinned in deploy_known_hosts, not trusted on first
+# use: every CI runner is fresh, so accept-new would trust any server.
+SSH_OPTS+=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=${DEPLOY_KNOWN_HOSTS_FILE:-$SCRIPT_DIR/deploy_known_hosts}")
+SSH_OPTS+=(-p "${DEPLOY_PORT:-22}")
+
+# Only a key that the server limits to `app-deploy $NAME` (vps-setup, app-deploy/)
+# may be used here. Ask first, and go on only if app-deploy itself answers, for
+# this app: with an ordinary login the upload below would go to the real server.
+reply="$(ssh "${SSH_OPTS[@]}" "$VPS_HOST" app-deploy-whoami)" || true
+if [[ "$reply" != "app-deploy $NAME" ]]; then
+  echo "ERROR: $VPS_HOST did not answer as app-deploy for $NAME, so nothing was uploaded."
+  echo "       Use this app's own deploy key, not a normal login key."
+  exit 1
+fi
+
+# The destination stands for this app's staging directory. It does not exist on
+# any server, so even without the check above, rsync would only fail there.
+# Never make it "/" or a real path: --delete would empty it.
+echo "=== Uploading $NAME ==="
+rsync -rlptz --delete \
   -e "ssh ${SSH_OPTS[*]}" \
-  --exclude node_modules \
-  --exclude .git \
-  --exclude .github \
-  --exclude .claude \
-  --exclude data \
+  --exclude /node_modules \
+  --exclude /.git \
+  --exclude /data \
   --exclude ".env*" \
+  --exclude "*.log" \
+  --exclude /.github \
+  --exclude /.claude \
+  --exclude /apple \
   --exclude "*.p8" \
   --exclude "*.token" \
-  --exclude "*.log" \
-  --exclude mobile \
-  --exclude apple \
-  . "$DEST"
+  . "$VPS_HOST:/app-deploy/$NAME/"
 
-echo "=== Running post_deploy.sh ==="
-ssh "${SSH_OPTS[@]}" "root@$VPS_HOST" "cd /var/www/$NAME && chmod +x post_deploy.sh && ./post_deploy.sh"
+echo "=== Releasing $NAME ==="
+ssh "${SSH_OPTS[@]}" "$VPS_HOST" release
 echo "=== Deploy finished ==="
