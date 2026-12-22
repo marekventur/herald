@@ -11,8 +11,13 @@ CONFIG_FILE="app.config"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-echo "=== Verify before deploy ==="
-./verify.sh
+# The workflow verifies in a separate job, on another machine, and sets
+# SKIP_VERIFY=1 here: verify.sh runs `npm ci`, and a dependency's install script
+# could otherwise read the deploy secrets.
+if [[ "${SKIP_VERIFY:-}" != "1" ]]; then
+  echo "=== Verify before deploy ==="
+  ./verify.sh
+fi
 
 if [[ ! -f "$CONFIG_FILE" ]]; then
   echo "ERROR: $CONFIG_FILE not found in $SCRIPT_DIR"

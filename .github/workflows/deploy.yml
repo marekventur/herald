@@ -21,18 +21,35 @@ concurrency:
 permissions:
   contents: read
 
+# Two jobs, so two machines: `npm ci` runs code from every dependency, and the
+# deploy secrets must never be on a machine where that code has run.
 jobs:
-  deploy:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: "npm"
+
+      - name: Verify
+        run: ./verify.sh
+
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      # A fresh checkout, and no npm here: the server builds the app itself.
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Deploy
         env:
@@ -45,4 +62,4 @@ jobs:
           key_file="$RUNNER_TEMP/deploy-key"
           printf '%s\n' "$APP_DEPLOY_KEY" > "$key_file"
           chmod 600 "$key_file"
-          ./deploy.sh "$key_file"   # runs verify.sh (npm ci, typecheck, tests) first
+          SKIP_VERIFY=1 ./deploy.sh "$key_file"
