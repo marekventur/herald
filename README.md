@@ -69,5 +69,5 @@ not `deploy`), so an answer can never be taken for an answer to something else.
 
 Server, CLI and app are open source. Running your own means your own server and your own build of the app: Apple
 only delivers pushes signed with the key of the app's own developer team, so you need your own Apple developer
-account, bundle ID and APNs key. The server's address travels in the setup QR code, so the app needs no code
-changes for that, only your identifiers.
+account, bundle ID and APNs key. You can try the server and the CLI without any of that.
+[docs/self-hosting.md](docs/self-hosting.md) goes through it step by step.

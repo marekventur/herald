@@ -1,3 +1,4 @@
+import path from "node:path";
 import { createApp } from "./app.ts";
 import { scheduleDbBackup } from "./backup.ts";
 import { loadConfig } from "./config.ts";
@@ -20,6 +21,7 @@ console.log(
   `[herald] ${config.production ? "production" : "development"}; push=${push.name}` +
     (push.name === "apns" ? ` key=${config.apns.keyId} topic=${config.apns.topic}` : "")
 );
+console.log(`[herald] database ${path.resolve(config.dbPath)}`);
 
 const app = createApp(herald);
 const server = app.listen(config.port, config.host, () => {

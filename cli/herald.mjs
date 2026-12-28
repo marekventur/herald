@@ -700,6 +700,13 @@ async function deviceAdd(name, flags) {
       EXIT.key
     );
   }
+  // The app takes plain http only from its own machine (HeraldCore, SetupLink), so a phone would refuse the link.
+  if (!account.url.startsWith("https:")) {
+    process.stderr.write(
+      `herald: warning: the server's public URL is ${account.url}, and a phone only accepts https. ` +
+        "Set HERALD_PUBLIC_URL on the server and restart it.\n"
+    );
+  }
   const id = crypto.randomUUID();
   const secret = "hd_" + crypto.randomBytes(32).toString("base64url");
   const r = await api(flags, tok, "POST", "/v1/admin/devices", {
@@ -732,7 +739,7 @@ async function deviceAdd(name, flags) {
       "",
       qr ?? (flags["show-link"]
         ? `Click this link to open it in Herald, or copy it and choose "Paste Setup Link" in Herald:\n${uri}`
-        : `(no QR renderer installed; open this link on the phone instead)\n${uri}`),
+        : `(no QR renderer installed: run \`npm ci\` in the Herald checkout, or open this link on the phone instead)\n${uri}`),
       "",
       `Key fingerprint: ${keys.fingerprint}   (the app must show the same)`,
       "Waiting for the device… (Ctrl-C to stop waiting; it stays pending for 10 minutes)",

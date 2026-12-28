@@ -8,22 +8,20 @@
  * Everything else (the account key, agents, devices) goes through the HTTP API
  * with the admin token: `herald init`, `herald agent add`, `herald device add`.
  */
-import { config as loadEnv } from "dotenv";
+import path from "node:path";
 
-// On vps3 the app runs as `herald` and owns data/. Run as root, this would
+// The app runs as its own user, which owns data/. Run as root, this would
 // create root-owned database files (app.db, -wal, -shm) that the app can't
 // write, and it would crash-loop until the next deploy repaired ownership.
 if (process.getuid?.() === 0 && process.env.HERALD_ALLOW_ROOT !== "1") {
-  console.error("Refusing to run as root. Run as the app user:");
-  console.error("  sudo -u herald env HOME=/var/www/herald/data npm run ...");
+  console.error("Refusing to run as root. Run it as the user the server runs as, with a home that user can write to:");
+  console.error("  sudo -u APP_USER env HOME=DIR npm run ...");
   process.exit(2);
 }
 // Files it creates (database, WAL, backup copy) are the app user's only, as in main.ts.
 process.umask(0o077);
 
-loadEnv({ quiet: true });
-loadEnv({ path: ".env.local", override: true, quiet: true });
-loadEnv({ path: `.env.${process.env.NODE_ENV ?? "development"}.local`, override: true, quiet: true });
+await import("./env.ts");
 
 const { loadConfig } = await import("./config.ts");
 const { openDb } = await import("./db.ts");
@@ -39,7 +37,7 @@ switch (cmd) {
   case "bootstrap": {
     if (!arg) throw new Error("usage: bootstrap NAME");
     const { accountId, adminToken } = herald.createAccount(arg);
-    console.error(`account ${accountId} (${arg}) created. Admin token (shown once):`);
+    console.error(`account ${accountId} (${arg}) created in ${path.resolve(config.dbPath)}. Admin token (shown once):`);
     console.log(adminToken);
     break;
   }

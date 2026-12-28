@@ -70,7 +70,7 @@ export class ApnsTransport implements PushTransport {
 
   constructor(private cfg: ApnsConfig) {
     if (!cfg.keyPath || !cfg.keyId || !cfg.teamId) {
-      throw new Error("APNs needs APNS_KEY_PATH, APNS_KEY_ID and APNS_TEAM_ID");
+      throw new Error("APNs needs APNS_KEY_PATH, APNS_KEY_ID and APNS_TEAM_ID. To run without Apple, set HERALD_PUSH=log");
     }
     // Fail at startup, not at the first push.
     fs.accessSync(cfg.keyPath, fs.constants.R_OK);
