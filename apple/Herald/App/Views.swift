@@ -860,10 +860,8 @@ struct ItemDetailView: View {
                     TextField(options.isEmpty ? "Your answer" : "Or write an answer", text: $text, axis: .vertical)
                         .lineLimit(1...6)
                         .textFieldStyle(.roundedBorder)
-                    Button {
-                        let reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        close { await answering { await model.answer(item, text: reply) } }
-                    } label: {
+                        .sendsOnReturn { sendAnswer(item) }
+                    Button { sendAnswer(item) } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.title2)
                     }
@@ -871,6 +869,24 @@ struct ItemDetailView: View {
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
+        }
+    }
+
+    // Return can call these two while their button is disabled, so they check for themselves.
+
+    private func sendAnswer(_ item: DecryptedItem) {
+        let reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, !reply.isEmpty else { return }
+        close { await answering { await model.answer(item, text: reply) } }
+    }
+
+    private func sendMessage(_ item: DecryptedItem) {
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sending, !text.isEmpty else { return }
+        sending = true
+        Task {
+            if await model.sendMessage(text, item) { message = "" }
+            sending = false
         }
     }
 
@@ -907,14 +923,8 @@ struct ItemDetailView: View {
                 .lineLimit(1...5)
                 .textFieldStyle(.plain)
                 .frame(minHeight: 32)
-            Button {
-                let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
-                sending = true
-                Task {
-                    if await model.sendMessage(text, item) { message = "" }
-                    sending = false
-                }
-            } label: {
+                .sendsOnReturn { sendMessage(item) }
+            Button { sendMessage(item) } label: {
                 Image(systemName: "arrow.up")
                     .font(.body.weight(.bold))
                     .foregroundStyle(.white)
