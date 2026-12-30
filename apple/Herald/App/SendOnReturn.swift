@@ -7,7 +7,8 @@ extension View {
         #if os(macOS)
         // onSubmit, not a key handler: an input method gets Return first, to accept what is being composed.
         onSubmit(send)
-            .onKeyPress(keys: [.return], phases: .down) { press in
+            // Repeats too, or holding Shift-Return would send at the second one.
+            .onKeyPress(keys: [.return], phases: [.down, .repeat]) { press in
                 guard press.modifiers.contains(.shift) else { return .ignored }
                 NSApp.sendAction(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
                 return .handled

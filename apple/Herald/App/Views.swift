@@ -881,11 +881,29 @@ struct ItemDetailView: View {
     }
 
     private func sendMessage(_ item: DecryptedItem) {
-        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = message
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sending, !text.isEmpty else { return }
         sending = true
+        // Cleared before sending, so a follow-up typed meanwhile is kept. If the send fails, it goes back above that.
+        message = ""
+        let restored = { (now: String) in now.isEmpty ? typed : typed + "\n" + now }
+        #if os(macOS)
+        let device = model.link?.deviceId
+        model.drafts[itemId]?.message = ""
+        #endif
         Task {
-            if await model.sendMessage(text, item) { message = "" }
+            if await !model.sendMessage(text, item) {
+                message = restored(message)
+                #if os(macOS)
+                // The view may already be gone (another item selected while the send was slow): its draft too.
+                if model.link?.deviceId == device {
+                    var draft = model.drafts[itemId] ?? AppModel.Draft(answer: "", message: "")
+                    draft.message = restored(draft.message)
+                    model.drafts[itemId] = draft
+                }
+                #endif
+            }
             sending = false
         }
     }
